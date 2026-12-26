@@ -455,3 +455,17 @@ export default function TikShak() {
     </div>
   );
 }
+<a
+  href="/edit-shan" // o "/shan-edit.html" si elegiste la Opción A
+  style={{
+    padding: '8px 14px',
+    borderRadius: '999px',
+    background: '#a4f5cf',
+    color: '#132820',
+    fontWeight: 700,
+    textDecoration: 'none',
+    fontSize: '14px'
+  }}
+>
+  EDIT SHAN
+</a>
