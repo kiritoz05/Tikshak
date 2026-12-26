@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/edit-shan", "destination": "/shan-edit.html" },
+    { "source": "/edit-shan/", "destination": "/shan-edit.html" }
+  ]
+}
