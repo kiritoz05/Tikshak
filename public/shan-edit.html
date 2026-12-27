@@ -508,13 +508,13 @@ a.download-btn{
     </div>
     <label class="field" id="expQualityWrap">Calidad / Bitrate
       <select id="expQuality">
-        <option value="standard">Estándar (8–12 Mbps)</option>
-        <option value="high" selected>Alta (16–20 Mbps)</option>
-        <option value="ultra">Ultra HDR-Look (hasta 28 Mbps)</option>
+        <option value="standard">Estándar (5–8 Mbps · Fluido Android)</option>
+        <option value="high" selected>Alta (8–12 Mbps · Recomendado)</option>
+        <option value="ultra">Ultra HDR-Look (12–16 Mbps)</option>
       </select>
     </label>
     <div class="info-note">
-      <strong>Motor HDR10 Web:</strong> La exportación utiliza espacio de color amplio <strong>Display-P3</strong> (cuando el navegador lo soporta), mapeo tonal HDR10, claridad local y alto bitrate para máxima nitidez en Android y escritorio.
+      <strong>Motor HDR10 Web:</strong> Exporta en <strong>Display-P3</strong> con sincronización de reloj de audio real para evitar recortes de duración. Mantén la pantalla encendida hasta completar el 100%.
     </div>
     <div id="exportProgressBox" hidden>
       <div class="field-head" style="margin-bottom:6px">
@@ -1421,6 +1421,10 @@ function buildFilterString(clipColor) {
   const co = 100 + (clipColor?.contrast || 0) + h.contrast * k;
   const sa = 100 + (clipColor?.saturation || 0) + h.saturation * k;
   const wm = (clipColor?.warmth || 0) + h.warmth * k;
+  // Critical Android optimization: return 'none' when neutral so Canvas 2D skips full-frame filter passes
+  if (Math.abs(br - 100) < 0.5 && Math.abs(co - 100) < 0.5 && Math.abs(sa - 100) < 0.5 && Math.abs(wm) <= 1) {
+    return 'none';
+  }
   const parts = [
     `brightness(${clamp(br, 20, 220).toFixed(1)}%)`,
     `contrast(${clamp(co, 20, 220).toFixed(1)}%)`,
@@ -1430,253 +1434,17 @@ function buildFilterString(clipColor) {
   else if (wm < -1) parts.push(`hue-rotate(${clamp(wm * 0.5, -25, 0).toFixed(1)}deg)`);
   return parts.join(' ');
 }
-
-function applyChromaKey(src, sw, sh, chroma) {
-  const maxDim = 480;
-  const scale = Math.min(1, maxDim / Math.max(sw, sh));
-  const cw = Math.max(2, Math.round(sw * scale));
-  const ch = Math.max(2, Math.round(sh * scale));
-  if (offCanvas.width !== cw || offCanvas.height !== ch) {
-    offCanvas.width = cw;
-    offCanvas.height = ch;
-  }
-  offCtx.clearRect(0, 0, cw, ch);
-  offCtx.drawImage(src, 0, 0, cw, ch);
-  const imgData = offCtx.getImageData(0, 0, cw, ch);
-  const d = imgData.data;
-  const hex = (chroma.color || '#00ff00').replace('#', '');
-  const kr = parseInt(hex.slice(0, 2), 16) || 0;
-  const kg = parseInt(hex.slice(2, 4), 16) || 255;
-  const kb = parseInt(hex.slice(4, 6), 16) || 0;
-  const tol = (chroma.tolerance || 45) * 2.2;
-  const feather = tol * 0.35;
-
-  for (let i = 0; i < d.length; i += 4) {
-    const dist = Math.hypot(d[i] - kr, d[i + 1] - kg, d[i + 2] - kb);
-    if (dist < tol) {
-      d[i + 3] = 0;
-    } else if (dist < tol + feather) {
-      d[i + 3] = Math.round(d[i + 3] * ((dist - tol) / feather));
-    }
-  }
-  offCtx.putImageData(imgData, 0, 0);
-  return offCanvas;
-}
-
-function seededRand(seed) {
-  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-  return x - Math.floor(x);
-}
-
-function computeBeatPulse(t) {
-  const bf = state.beatFx;
-  let strength = 0;
-  let style = bf.style || 'punch';
-
-  if (bf.autoBpm && bf.bpm > 0) {
-    const period = 60 / bf.bpm;
-    const phase = (t % period) / period;
-    const decay = Math.exp(-phase * 7.5);
-    strength = Math.max(strength, decay * (bf.intensity / 100));
-  }
-  for (const b of state.beats) {
-    const dt = t - b.time;
-    if (dt >= 0 && dt < 0.38) {
-      const decay = Math.exp(-dt * 11);
-      const s = decay * ((b.intensity ?? bf.intensity) / 100);
-      if (s > strength) {
-        strength = s;
-        style = b.style || bf.style;
-      }
-    }
-  }
-
-  if (strength < 0.01) {
-    return { dx: 0, dy: 0, rot: 0, scale: 1, rgb: 0, glitch: 0, flash: 0, strength: 0, tilt3d: 0 };
-  }
-
-  const s = strength;
-  const jitterX = (seededRand(Math.floor(t * 45) + 1) - 0.5) * 2;
-  const jitterY = (seededRand(Math.floor(t * 45) + 7) - 0.5) * 2;
-  const baseScale = style === 'punch' ? 1 + s * 0.14 : (style === 'flash3d' ? 1 + s * 0.1 : 1 + s * 0.05);
-  const shakeAmp = style === 'shake' ? 28 : (style === 'glitch' ? 16 : 8);
-  const dx = jitterX * s * shakeAmp * (canvas.width / 540);
-  const dy = jitterY * s * shakeAmp * (canvas.width / 540);
-  const rot = (style === 'shake' ? jitterX * 0.08 : jitterX * 0.025) * s;
-  const rgb = s * ((bf.rgbHit || 0) / 100) * (style === 'glitch' ? 1.3 : 0.85);
-  const glitch = style === 'glitch' ? s * 0.85 : 0;
-  const flash = s * ((bf.flash || 0) / 100) * (style === 'flash3d' ? 0.85 : 0.5);
-  const tilt3d = bf.affect3d ? (style === 'flash3d' ? s * 28 : s * 14) * (jitterX >= 0 ? 1 : -1) : 0;
-
-  return { dx, dy, rot, scale: baseScale, rgb, glitch, flash, strength: s, tilt3d };
-}
-
-function computeTransitionState(clip, t) {
-  const res = { dx: 0, dy: 0, rot: 0, scale: 1, alpha: 1, tiltX: 0, tiltY: 0, blur: 0, flash: 0, glitch: 0 };
-  const dur = clipTimelineDuration(clip);
-  const elapsed = t - clip.start;
-  const remaining = dur - elapsed;
-
-  const applyOne = (type, p, isOut) => {
-    if (!type || type === 'none') return;
-    const inv = 1 - p; // 1 at edge, 0 at settled
-    const e = inv * inv;
-    const dir = isOut ? 1 : -1;
-    if (type === 'zoom-in') {
-      res.scale *= 1 + e * 0.9;
-      res.blur = Math.max(res.blur, e * 0.85);
-    } else if (type === 'zoom-out') {
-      res.scale *= Math.max(0.25, 1 - e * 0.55);
-      res.blur = Math.max(res.blur, e * 0.7);
-    } else if (type === 'spin-3d') {
-      res.tiltY += dir * e * 145;
-      res.rot += dir * e * 0.45;
-      res.scale *= 1 + e * 0.25;
-      res.blur = Math.max(res.blur, e * 0.6);
-    } else if (type === 'whip-left') {
-      res.dx += dir * e * canvas.width * 0.85;
-      res.blur = Math.max(res.blur, e * 0.8);
-    } else if (type === 'whip-right') {
-      res.dx -= dir * e * canvas.width * 0.85;
-      res.blur = Math.max(res.blur, e * 0.8);
-    } else if (type === 'flash') {
-      res.flash = Math.max(res.flash, e * 0.85);
-      res.scale *= 1 + e * 0.12;
-    } else if (type === 'glitch') {
-      res.glitch = Math.max(res.glitch, e * 0.9);
-      res.dx += (seededRand(Math.floor(t * 60)) - 0.5) * e * canvas.width * 0.12;
-    }
-  };
-
-  if (clip.transIn && clip.transIn.type !== 'none' && elapsed < clip.transIn.duration) {
-    applyOne(clip.transIn.type, clamp(elapsed / Math.max(0.05, clip.transIn.duration), 0, 1), false);
-  }
-  if (clip.transOut && clip.transOut.type !== 'none' && remaining < clip.transOut.duration) {
-    applyOne(clip.transOut.type, clamp(remaining / Math.max(0.05, clip.transOut.duration), 0, 1), true);
-  }
-  return res;
-}
-
-function draw3DImage(targetCtx, src, w, h, tiltX, tiltY) {
-  const radX = (tiltX * Math.PI) / 180;
-  const radY = (tiltY * Math.PI) / 180;
-  const cosY = Math.cos(radY);
-  const cosX = Math.cos(radX);
-  const sinY = Math.sin(radY);
-  const sinX = Math.sin(radX);
-
-  targetCtx.save();
-  const sx = Math.abs(cosY) < 0.04 ? (cosY >= 0 ? 0.04 : -0.04) : cosY;
-  const sy = Math.abs(cosX) < 0.04 ? (cosX >= 0 ? 0.04 : -0.04) : cosX;
-  targetCtx.transform(sx, sinY * 0.14, sinX * 0.14, sy, 0, 0);
-  targetCtx.drawImage(src, -w / 2, -h / 2, w, h);
-  targetCtx.restore();
-}
-
-const SABER_PRESETS = {
-  electric: { label: '⚡ Rayo Eléctrico', color: '#00aaff', core: '#ffffff', width: 6, glow: 28, energy: 82, sparks: true },
-  fire:     { label: '🔥 Fuego / Burning', color: '#ff5500', core: '#fff2b2', width: 8, glow: 34, energy: 88, flame: true, sparks: true },
-  portal:   { label: '🌀 Portal Vórtice',  color: '#ff9500', core: '#fff6d6', width: 6, glow: 30, energy: 76, vortex: true, sparks: true },
-  plasma:   { label: '🟣 Energía Plasma',  color: '#b5179e', core: '#ffccf9', width: 7, glow: 32, energy: 80, sparks: true },
-  neon:     { label: '💠 Neón Puro',       color: '#00f5d4', core: '#ffffff', width: 6, glow: 26, energy: 18 },
-  ghost:    { label: '👻 Fantasma / Humo', color: '#80ed99', core: '#e9fff0', width: 9, glow: 38, energy: 65, smoke: true },
-  solar:    { label: '☀️ Solar Flare',     color: '#ffb703', core: '#ffffff', width: 8, glow: 36, energy: 85, flame: true, sparks: true },
-  laser:    { label: '🔴 Sable Láser',     color: '#ff003c', core: '#ffffff', width: 7, glow: 30, energy: 10 }
-};
-
-function drawSaberBorder(targetCtx, w, h, maskType, saber, t, beatPulse, props) {
-  const preset = SABER_PRESETS[saber.preset] || SABER_PRESETS.electric;
-  const beatBoost = (saber.beatReactive !== false && state.beatFx.affectSaber) ? (beatPulse?.strength || 0) : 0;
-  const scaleRef = canvas.width / 540;
-  const lineW = (saber.width || 6) * scaleRef * (1 + beatBoost * 0.35);
-  const glowR = (saber.glow || 26) * scaleRef * (1 + beatBoost * 0.55);
-  const energy = ((saber.energy ?? 75) / 100) * (1 + beatBoost * 0.45);
-  const speed = saber.speed ?? 1;
-  const frameIdx = Math.floor(t * 24 * speed);
-
-  const startPct = clamp((props?.saberStart ?? saber.startOffset ?? 0) / 100, 0, 1);
-  const endPct = clamp((props?.saberEnd ?? saber.endOffset ?? 100) / 100, 0, 1);
-  const travelDeg = saber.autoTravel ? (t * 90 * speed) : 0;
-  const offsetFrac = ((((props?.saberOffset ?? saber.maskOffset ?? 0) + travelDeg) % 360) + 360) % 360 / 360;
-  const span = Math.max(0.01, Math.abs(endPct - startPct));
-  const fullLoop = span >= 0.99;
-
-  // Sample perimeter points [x, y, nx, ny]
-  const totalPts = 96;
-  const basePts = [];
-  if (maskType === 'circle') {
-    const rad = Math.min(w, h) / 2;
-    for (let i = 0; i < totalPts; i++) {
-      const a = (i / totalPts) * Math.PI * 2 - Math.PI / 2;
-      const nx = Math.cos(a), ny = Math.sin(a);
-      basePts.push([nx * rad, ny * rad, nx, ny]);
-    }
-  } else {
-    const hw = w / 2, hh = h / 2;
-    const perim = 2 * (w + h);
-    const rr = maskType === 'rounded' ? Math.min(w, h) * 0.14 : 0;
-    for (let i = 0; i < totalPts; i++) {
-      const d = (i / totalPts) * perim;
-      let px, py, nx, ny;
-      if (d < w) { px = -hw + d; py = -hh; nx = 0; ny = -1; }
-      else if (d < w + h) { px = hw; py = -hh + (d - w); nx = 1; ny = 0; }
-      else if (d < 2 * w + h) { px = hw - (d - w - h); py = hh; nx = 0; ny = 1; }
-      else { px = -hw; py = hh - (d - 2 * w - h); nx = -1; ny = 0; }
-      if (rr > 0) {
-        const cx = clamp(px, -hw + rr, hw - rr);
-        const cy = clamp(py, -hh + rr, hh - rr);
-        const dx = px - cx, dy = py - cy;
-        const dist = Math.hypot(dx, dy);
-        if (dist > rr) {
-          nx = dx / dist; ny = dy / dist;
-          px = cx + nx * rr; py = cy + ny * rr;
-        }
-      }
-      basePts.push([px, py, nx, ny]);
-    }
-  }
-
-  const count = Math.max(2, Math.round(totalPts * span));
-  const startIndex = Math.floor(((Math.min(startPct, endPct) + offsetFrac) % 1) * totalPts);
-
-  const getSubsetPoints = (seedOffset, jitterMult) => {
-    const out = [];
-    const amp = energy * 11 * scaleRef * jitterMult;
-    for (let i = 0; i < count; i++) {
-      const idx = (startIndex + i) % totalPts;
-      const [bx, by, nx, ny] = basePts[idx];
-      const n = (seededRand(frameIdx * 11 + idx * 3.1 + seedOffset * 47) - 0.5) * 2;
-      const wave = Math.sin(idx * 0.55 + t * 14 * speed + seedOffset) * 0.5;
-      const disp = (n * 0.7 + wave * 0.3) * amp;
-      const fy = preset.flame ? -Math.abs(n) * amp * 1.1 : 0;
-      out.push([bx + nx * disp, by + ny * disp + fy, nx, ny]);
-    }
-    return out;
-  };
-
-  const strokePoints = pts => {
-    if (pts.length < 2) return;
-    targetCtx.beginPath();
-    targetCtx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length; i++) targetCtx.lineTo(pts[i][0], pts[i][1]);
-    if (fullLoop) targetCtx.closePath();
-    targetCtx.stroke();
-  };
-
-  targetCtx.save();
-  targetCtx.globalCompositeOperation = 'lighter';
-  targetCtx.lineJoin = 'round';
-  targetCtx.lineCap = 'round';
-
-  // Pass 1 & 2: Wide Atmospheric Glow & Secondary Arc
+// ... existing code ... -->
+  // Pass 1 & 2: Wide Atmospheric Glow & Secondary Arc (capped shadowBlur prevents 1080p mobile lag)
+  const safeGlow = Math.min(28, glowR);
   const passes = preset.smoke ? 3 : 2;
   for (let pass = 0; pass < passes; pass++) {
     const pts = getSubsetPoints(pass, pass === 0 ? 1.15 : 0.65);
     targetCtx.strokeStyle = saber.color;
     targetCtx.shadowColor = saber.color;
-    targetCtx.shadowBlur = glowR * (pass === 0 ? 1.6 : 0.85);
-    targetCtx.lineWidth = lineW * (pass === 0 ? (preset.smoke ? 2.6 : 1.75) : 0.95);
-    targetCtx.globalAlpha = pass === 0 ? (preset.smoke ? 0.45 : 0.68) : 0.92;
+    targetCtx.shadowBlur = safeGlow * (pass === 0 ? 1.1 : 0.65);
+    targetCtx.lineWidth = lineW * (pass === 0 ? (preset.smoke ? 2.8 : 2.1) : 0.95);
+    targetCtx.globalAlpha = pass === 0 ? (preset.smoke ? 0.42 : 0.58) : 0.92;
     strokePoints(pts);
   }
 
@@ -1684,7 +1452,7 @@ function drawSaberBorder(targetCtx, w, h, maskType, saber, t, beatPulse, props) 
   const corePts = getSubsetPoints(4, preset.flame ? 0.35 : 0.25);
   targetCtx.strokeStyle = saber.coreColor || preset.core || '#ffffff';
   targetCtx.shadowColor = saber.color;
-  targetCtx.shadowBlur = glowR * 0.45;
+  targetCtx.shadowBlur = safeGlow * 0.35;
   targetCtx.lineWidth = Math.max(1.2, lineW * 0.42);
   targetCtx.globalAlpha = 1;
   strokePoints(corePts);
@@ -1694,178 +1462,22 @@ function drawSaberBorder(targetCtx, w, h, maskType, saber, t, beatPulse, props) 
     const sparkCount = preset.vortex ? 22 : 14;
     targetCtx.strokeStyle = saber.coreColor || '#fff6cc';
     targetCtx.shadowColor = saber.color;
-    targetCtx.shadowBlur = glowR * 0.5;
+    targetCtx.shadowBlur = safeGlow * 0.35;
     targetCtx.lineWidth = Math.max(1, lineW * 0.28);
-    for (let s = 0; s < sparkCount; s++) {
-      const rIdx = Math.floor(seededRand(frameIdx * 7 + s * 13.7) * count);
-      const p = corePts[Math.min(rIdx, corePts.length - 1)];
-      if (!p) continue;
-      const [px, py, nx, ny] = p;
-      const len = (8 + seededRand(frameIdx * 5 + s * 19.3) * (18 + beatBoost * 16)) * scaleRef;
-      let dx, dy;
-      if (preset.vortex) {
-        // Tangential Doctor Strange / Portal sparks
-        dx = -ny * len * 1.3 + nx * len * 0.45;
-        dy = nx * len * 1.3 + ny * len * 0.45;
-      } else if (preset.flame) {
-        dx = (seededRand(frameIdx + s * 29) - 0.5) * len * 0.8;
-        dy = -len * 1.4;
-      } else {
-        // Electric jagged branch
-        const ang = seededRand(frameIdx * 3 + s * 31) * Math.PI * 2;
-        dx = Math.cos(ang) * len;
-        dy = Math.sin(ang) * len;
-      }
-      targetCtx.globalAlpha = 0.55 + seededRand(frameIdx + s) * 0.45;
-      targetCtx.beginPath();
-      targetCtx.moveTo(px, py);
-      targetCtx.lineTo(px + dx * 0.55 + (seededRand(s + frameIdx) - 0.5) * 6 * scaleRef, py + dy * 0.55);
-      targetCtx.lineTo(px + dx, py + dy);
-      targetCtx.stroke();
-    }
-  }
-  targetCtx.restore();
-}
-
-function drawVisualClip(clip, t, beatPulse) {
-  const box = getClipBox(clip, t);
-  if (!box) return;
-
-  const p = box.props || getClipPropsAt(clip, t);
-  const tr = computeTransitionState(clip, t);
-  const elapsed = t - clip.start;
-  const swingT = clip.fx3d?.swing ? Math.sin(t * (clip.fx3d.swingSpeed || 1.4) * Math.PI) * (clip.fx3d.swingAmp || 18) : 0;
-  const spinYDeg = (clip.fx3d?.spinY || 0) * elapsed * 360;
-  const spinXDeg = (clip.fx3d?.spinX || 0) * elapsed * 360;
-  const spinZRad = (clip.fx3d?.spinZ || 0) * elapsed * Math.PI * 2;
-  const beatTilt = (clip.kind === 'base' || clip.fx3d?.swing) ? (beatPulse.tilt3d || 0) : 0;
-  const tiltX = (p.tiltX ?? clip.fx3d?.tiltX ?? 0) + tr.tiltX + swingT * 0.35 + spinXDeg;
-  const tiltY = (p.tiltY ?? clip.fx3d?.tiltY ?? 0) + tr.tiltY + swingT + spinYDeg + beatTilt;
-
-  ctx.save();
-  ctx.translate(box.cx + tr.dx + (clip.kind === 'base' ? beatPulse.dx : 0), box.cy + tr.dy + (clip.kind === 'base' ? beatPulse.dy : 0));
-  ctx.rotate(box.rot + tr.rot + spinZRad + (clip.kind === 'base' ? beatPulse.rot : 0));
-  const totalScale = tr.scale * (clip.kind === 'base' ? beatPulse.scale : 1);
-  ctx.scale((clip.flipH ? -1 : 1) * totalScale, (clip.flipV ? -1 : 1) * totalScale);
-  ctx.globalAlpha = clamp(box.opacity * tr.alpha, 0, 1);
-  ctx.globalCompositeOperation = clip.blend || 'source-over';
-
-  if (clip.kind === 'text') {
-    const scaleFactor = (canvas.width / 540) * (p.zoom / 100);
-    const fontSize = clip.text.size * scaleFactor;
-    ctx.font = `800 ${fontSize}px ${clip.text.font}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const lines = (clip.text.content || ' ').split('\n');
-    const lineH = fontSize * 1.25;
-
-    if (clip.text.bgEnabled && !clip.saber?.transparentOnly) {
-      ctx.fillStyle = clip.text.bgColor;
-      ctx.beginPath();
-      ctx.roundRect(-box.w / 2, -box.h / 2, box.w, box.h, 10 * scaleFactor);
-      ctx.fill();
-    }
-    if (clip.saber?.enabled) {
-      // Saber neon/electric stroke directly on the letters
-      const beatBoost = (clip.saber.beatReactive !== false && state.beatFx.affectSaber) ? (beatPulse.strength || 0) : 0;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.shadowColor = clip.saber.color;
-      ctx.shadowBlur = (clip.saber.glow + beatBoost * 20) * scaleFactor;
-      ctx.strokeStyle = clip.saber.color;
-      ctx.lineWidth = (clip.saber.width + 2) * scaleFactor;
-      ctx.lineJoin = 'round';
-      lines.forEach((line, i) => ctx.strokeText(line, 0, (i - (lines.length - 1) / 2) * lineH));
-      ctx.strokeStyle = clip.saber.coreColor || '#ffffff';
-      ctx.lineWidth = Math.max(1.2, clip.saber.width * 0.4) * scaleFactor;
-      lines.forEach((line, i) => ctx.strokeText(line, 0, (i - (lines.length - 1) / 2) * lineH));
-      ctx.restore();
-    }
-    if (!clip.saber?.transparentOnly) {
-      if (clip.text.shadow) {
-        ctx.shadowColor = 'rgba(0,0,0,.75)';
-        ctx.shadowBlur = 10 * scaleFactor;
-        ctx.shadowOffsetY = 3 * scaleFactor;
-      }
-      lines.forEach((line, i) => {
-        const ly = (i - (lines.length - 1) / 2) * lineH;
-        if (clip.text.strokeWidth > 0) {
-          ctx.lineWidth = clip.text.strokeWidth * scaleFactor;
-          ctx.strokeStyle = clip.text.strokeColor;
-          ctx.lineJoin = 'round';
-          ctx.strokeText(line, 0, ly);
-        }
-        ctx.fillStyle = clip.text.color;
-        ctx.fillText(line, 0, ly);
-      });
-    }
-    if (clip.saber?.enabled && clip.mask !== 'none') {
-      drawSaberBorder(ctx, box.w, box.h, clip.mask, clip.saber, t, beatPulse, p);
-    }
-  } else if (clip.mediaType === 'saber') {
-    // Standalone transparent Saber layer (supports 3D tilt projection on the Saber itself)
-    const cosY = Math.max(0.15, Math.abs(Math.cos(tiltY * Math.PI / 180)));
-    const cosX = Math.max(0.15, Math.abs(Math.cos(tiltX * Math.PI / 180)));
-    ctx.scale(cosY, cosX);
-    drawSaberBorder(ctx, box.w, box.h, clip.mask || 'circle', clip.saber, t, beatPulse, p);
-  } else {
-    const entry = mediaMap.get(clip.id);
-    if (!entry) { ctx.restore(); return; }
-    if (entry.media && entry.media.readyState < 2) { ctx.restore(); return; }
-    let src = entry.image || entry.media;
-    const sw = entry.image ? src.naturalWidth : src.videoWidth;
-    const sh = entry.image ? src.naturalHeight : src.videoHeight;
-    if (!sw || !sh) { ctx.restore(); return; }
-
-    const maskType = clip.mask || 'none';
-    if (!clip.saber?.transparentOnly) {
-      if (clip.kind === 'overlay' && clip.chroma?.enabled) {
-        src = applyChromaKey(src, sw, sh, clip.chroma);
-      }
-
-      if (maskType !== 'none') {
-        ctx.save();
-        ctx.beginPath();
-        if (maskType === 'circle') {
-          ctx.arc(0, 0, Math.min(box.w, box.h) / 2, 0, Math.PI * 2);
-        } else if (maskType === 'rounded') {
-          ctx.roundRect(-box.w / 2, -box.h / 2, box.w, box.h, Math.min(box.w, box.h) * 0.14);
-        }
-        ctx.clip();
-      }
-
-      ctx.filter = buildFilterString(clip.color);
-      draw3DImage(ctx, src, box.w, box.h, tiltX, tiltY);
-      ctx.filter = 'none';
-
-      if (maskType !== 'none') ctx.restore();
-    }
-
-    // Saber Electric/Fire/Portal Border around clip or mask
-    if (clip.saber?.enabled) {
-      const cosY = Math.max(0.15, Math.abs(Math.cos(tiltY * Math.PI / 180)));
-      const cosX = Math.max(0.15, Math.abs(Math.cos(tiltX * Math.PI / 180)));
-      ctx.save();
-      ctx.scale(cosY, cosX);
-      drawSaberBorder(ctx, box.w, box.h, maskType, clip.saber, t, beatPulse, p);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
-
-  return tr;
-}
-
+// ... existing code ... -->
 // Global VFX Post-Pass: Zoom/Radial Blur, RGB Split, Glitch Slices & Impact Flash
 function applyVfxPostPass(vfxState, t) {
   const { rgb, glitch, blur, flash } = vfxState;
   if (rgb <= 0.01 && glitch <= 0.01 && blur <= 0.01 && flash <= 0.01) return;
 
-  if (fxCanvas.width !== canvas.width || fxCanvas.height !== canvas.height) {
-    fxCanvas.width = canvas.width;
-    fxCanvas.height = canvas.height;
+  // Use half-resolution offscreen buffer for 4x faster GPU/CPU performance on Android 1080p
+  const fw = Math.max(2, Math.round(canvas.width * 0.5));
+  const fh = Math.max(2, Math.round(canvas.height * 0.5));
+  if (fxCanvas.width !== fw || fxCanvas.height !== fh) {
+    fxCanvas.width = fw;
+    fxCanvas.height = fh;
   }
-  fxCtx.drawImage(canvas, 0, 0);
+  fxCtx.drawImage(canvas, 0, 0, fw, fh);
 
   // 1. Radial / Zoom Motion Blur (fast multi-scale ghosts)
   if (blur > 0.02) {
@@ -1874,7 +1486,7 @@ function applyVfxPostPass(vfxState, t) {
       const sc = 1 + blur * 0.055 * i;
       ctx.globalAlpha = clamp(blur * (0.28 / i), 0, 0.32);
       const nw = canvas.width * sc, nh = canvas.height * sc;
-      ctx.drawImage(fxCanvas, (canvas.width - nw) / 2, (canvas.height - nh) / 2, nw, nh);
+      ctx.drawImage(fxCanvas, 0, 0, fw, fh, (canvas.width - nw) / 2, (canvas.height - nh) / 2, nw, nh);
     }
     ctx.restore();
   }
@@ -1886,9 +1498,9 @@ function applyVfxPostPass(vfxState, t) {
     ctx.globalCompositeOperation = 'screen';
     ctx.globalAlpha = clamp(rgb * 0.45, 0, 0.55);
     ctx.filter = 'hue-rotate(175deg) saturate(200%)';
-    ctx.drawImage(fxCanvas, -shift, 0);
+    ctx.drawImage(fxCanvas, 0, 0, fw, fh, -shift, 0, canvas.width, canvas.height);
     ctx.filter = 'hue-rotate(-55deg) saturate(200%)';
-    ctx.drawImage(fxCanvas, shift, 0);
+    ctx.drawImage(fxCanvas, 0, 0, fw, fh, shift, 0, canvas.width, canvas.height);
     ctx.restore();
   }
 
@@ -1898,10 +1510,10 @@ function applyVfxPostPass(vfxState, t) {
     const slices = 7;
     ctx.save();
     for (let i = 0; i < slices; i++) {
-      const sy = seededRand(seed + i * 11) * canvas.height;
-      const sh = (0.03 + seededRand(seed + i * 23) * 0.09) * canvas.height;
+      const syFrac = seededRand(seed + i * 11);
+      const shFrac = 0.03 + seededRand(seed + i * 23) * 0.09;
       const dx = (seededRand(seed + i * 37) - 0.5) * glitch * canvas.width * 0.14;
-      ctx.drawImage(fxCanvas, 0, sy, canvas.width, sh, dx, sy, canvas.width, sh);
+      ctx.drawImage(fxCanvas, 0, syFrac * fh, fw, shFrac * fh, dx, syFrac * canvas.height, canvas.width, shFrac * canvas.height);
     }
     ctx.restore();
   }
@@ -1923,11 +1535,13 @@ function applyHdrPostPass() {
   const local = (state.hdr.localContrast / 100) * k;
   if (sharp <= 0.02 && local <= 0.02) return;
 
-  if (fxCanvas.width !== canvas.width || fxCanvas.height !== canvas.height) {
-    fxCanvas.width = canvas.width;
-    fxCanvas.height = canvas.height;
+  const fw = Math.max(2, Math.round(canvas.width * 0.5));
+  const fh = Math.max(2, Math.round(canvas.height * 0.5));
+  if (fxCanvas.width !== fw || fxCanvas.height !== fh) {
+    fxCanvas.width = fw;
+    fxCanvas.height = fh;
   }
-  fxCtx.drawImage(canvas, 0, 0);
+  fxCtx.drawImage(canvas, 0, 0, fw, fh);
 
   // Subtle HDR highlight bloom / tonal pop
   if (local > 0.02) {
@@ -1935,7 +1549,7 @@ function applyHdrPostPass() {
     ctx.globalCompositeOperation = 'soft-light';
     ctx.globalAlpha = clamp(local * 0.35, 0, 0.35);
     ctx.filter = 'contrast(135%) brightness(106%)';
-    ctx.drawImage(fxCanvas, 0, 0);
+    ctx.drawImage(fxCanvas, 0, 0, fw, fh, 0, 0, canvas.width, canvas.height);
     ctx.restore();
   }
   // Clarity / micro-contrast boost
@@ -1944,302 +1558,14 @@ function applyHdrPostPass() {
     ctx.globalCompositeOperation = 'overlay';
     ctx.globalAlpha = clamp(sharp * 0.16, 0, 0.18);
     ctx.filter = 'contrast(150%)';
-    ctx.drawImage(fxCanvas, 0, 0);
+    ctx.drawImage(fxCanvas, 0, 0, fw, fh, 0, 0, canvas.width, canvas.height);
     ctx.restore();
   }
 }
-
-function drawSelectionOverlay(t) {
-  if (state.exporting) return;
-  // Snap guides
-  if (snapGuideX || snapGuideY) {
-    ctx.save();
-    ctx.strokeStyle = '#00e5c3';
-    ctx.lineWidth = Math.max(1.5, canvas.width / 320);
-    ctx.setLineDash([8, 6]);
-    if (snapGuideX) {
-      ctx.beginPath(); ctx.moveTo(canvas.width / 2, 0); ctx.lineTo(canvas.width / 2, canvas.height); ctx.stroke();
-    }
-    if (snapGuideY) {
-      ctx.beginPath(); ctx.moveTo(0, canvas.height / 2); ctx.lineTo(canvas.width, canvas.height / 2); ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  const sel = getSelected();
-  if (!sel || (sel.kind !== 'overlay' && sel.kind !== 'text') || !isClipVisible(sel, t)) return;
-  const box = getClipBox(sel, t);
-  if (!box) return;
-
-  const r = Math.max(7, canvas.width / 62);
-  ctx.save();
-  ctx.translate(box.cx, box.cy);
-  ctx.rotate(box.rot);
-
-  ctx.strokeStyle = '#00e5c3';
-  ctx.lineWidth = Math.max(2, canvas.width / 260);
-  ctx.strokeRect(-box.w / 2, -box.h / 2, box.w, box.h);
-
-  // Corner resize handles
-  const corners = [
-    [-box.w / 2, -box.h / 2], [box.w / 2, -box.h / 2],
-    [box.w / 2, box.h / 2], [-box.w / 2, box.h / 2]
-  ];
-  for (const [cx, cy] of corners) {
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
-    ctx.stroke();
-  }
-
-  // Top rotation handle
-  const rotY = -box.h / 2 - r * 3.2;
-  ctx.beginPath(); ctx.moveTo(0, -box.h / 2); ctx.lineTo(0, rotY); ctx.stroke();
-  ctx.fillStyle = '#00e5c3';
-  ctx.beginPath(); ctx.arc(0, rotY, r * 1.15, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#ffffff'; ctx.stroke();
-
-  ctx.restore();
-}
-
-function paint(transparentBg = false) {
-  if (transparentBg) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-  } else {
-    ctx.fillStyle = '#08090d';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-  }
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  const t = Math.min(state.cursor, Math.max(0, state.duration - 0.001));
-  const beatPulse = computeBeatPulse(t);
-  const vfxAgg = { rgb: beatPulse.rgb, glitch: beatPulse.glitch, blur: 0, flash: beatPulse.flash };
-
-  // 1. Base video
-  const base = state.clips.find(c => c.kind === 'base' && isClipVisible(c, t));
-  if (base) {
-    const tr = drawVisualClip(base, t, beatPulse);
-    if (tr) {
-      vfxAgg.blur = Math.max(vfxAgg.blur, tr.blur, (base.vfx?.radialBlur || 0) / 100);
-      vfxAgg.flash = Math.max(vfxAgg.flash, tr.flash);
-      vfxAgg.glitch = Math.max(vfxAgg.glitch, tr.glitch, (base.vfx?.glitch || 0) / 100);
-      vfxAgg.rgb = Math.max(vfxAgg.rgb, (base.vfx?.rgbSplit || 0) / 100);
-    }
-  }
-
-  // 2. Overlays
-  for (const c of state.clips) {
-    if (c.kind === 'overlay' && isClipVisible(c, t)) {
-      const tr = drawVisualClip(c, t, beatPulse);
-      if (tr) {
-        vfxAgg.blur = Math.max(vfxAgg.blur, tr.blur * 0.6, (c.vfx?.radialBlur || 0) / 100);
-        vfxAgg.glitch = Math.max(vfxAgg.glitch, tr.glitch, (c.vfx?.glitch || 0) / 100);
-        vfxAgg.rgb = Math.max(vfxAgg.rgb, (c.vfx?.rgbSplit || 0) / 100);
-      }
-    }
-  }
-
-  // 3. VFX Post-Pass (Zoom Blur, RGB Split, Glitch, Impact Flash)
-  applyVfxPostPass(vfxAgg, t);
-
-  // 4. HDR10 Post-Pass
-  applyHdrPostPass();
-
-  // 5. Text layers (crisp on top)
-  for (const c of state.clips) {
-    if (c.kind === 'text' && isClipVisible(c, t)) drawVisualClip(c, t, beatPulse);
-  }
-
-  // 6. Interactive Handles & Snap Guides
-  if (!transparentBg) drawSelectionOverlay(t);
-}
-
-/* ============================================================================
-   DIRECT CANVAS INTERACTION (TAP SELECT, DRAG, RESIZE, ROTATE, 2-FINGER PINCH)
-   ============================================================================ */
-const activePointers = new Map();
-let gesture = null;
-
-function canvasCoords(e) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: (e.clientX - rect.left) * (canvas.width / rect.width),
-    y: (e.clientY - rect.top) * (canvas.height / rect.height)
-  };
-}
-
-function hitTestHandles(sel, pt, t) {
-  const box = getClipBox(sel, t);
-  if (!box) return null;
-  const dx = pt.x - box.cx, dy = pt.y - box.cy;
-  const cos = Math.cos(-box.rot), sin = Math.sin(-box.rot);
-  const lx = dx * cos - dy * sin;
-  const ly = dx * sin + dy * cos;
-  const r = Math.max(18, canvas.width / 26);
-
-  // Rotation handle
-  const rotY = -box.h / 2 - Math.max(7, canvas.width / 62) * 3.2;
-  if (Math.hypot(lx, ly - rotY) <= r) return { mode: 'rotate', box };
-
-  // Corner handles
-  const corners = [
-    [-box.w / 2, -box.h / 2], [box.w / 2, -box.h / 2],
-    [box.w / 2, box.h / 2], [-box.w / 2, box.h / 2]
-  ];
-  for (const [cx, cy] of corners) {
-    if (Math.hypot(lx - cx, ly - cy) <= r) return { mode: 'scale', box };
-  }
-  if (Math.abs(lx) <= box.w / 2 && Math.abs(ly) <= box.h / 2) return { mode: 'move', box };
-  return null;
-}
-
-function hitTestLayers(pt, t) {
-  const layers = [
-    ...state.clips.filter(c => c.kind === 'text' && isClipVisible(c, t)).reverse(),
-    ...state.clips.filter(c => c.kind === 'overlay' && isClipVisible(c, t)).reverse()
-  ];
-  for (const c of layers) {
-    const hit = hitTestHandles(c, pt, t);
-    if (hit) return { clip: c, mode: hit.mode, box: hit.box };
-  }
-  return null;
-}
-
-canvas.onpointerdown = e => {
-  if (state.exporting) return;
-  canvas.setPointerCapture(e.pointerId);
-  const pt = canvasCoords(e);
-  activePointers.set(e.pointerId, pt);
-
-  const t = Math.min(state.cursor, Math.max(0, state.duration - 0.001));
-
-  // 2-finger pinch & rotate
-  if (activePointers.size === 2) {
-    const sel = getSelected();
-    if (sel && (sel.kind === 'overlay' || sel.kind === 'text' || sel.kind === 'base')) {
-      const [p1, p2] = [...activePointers.values()];
-      const cur = getClipPropsAt(sel, t);
-      gesture = {
-        mode: 'pinch',
-        clip: sel,
-        startDist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
-        startAngle: Math.atan2(p2.y - p1.y, p2.x - p1.x),
-        origZoom: cur.zoom,
-        origRot: cur.rotation,
-        pushed: false
-      };
-    }
-    return;
-  }
-
-  // 1-finger: check selected handles first, then hit-test layers
-  const sel = getSelected();
-  let hit = null;
-  if (sel && (sel.kind === 'overlay' || sel.kind === 'text') && isClipVisible(sel, t)) {
-    const h = hitTestHandles(sel, pt, t);
-    if (h) hit = { clip: sel, ...h };
-  }
-  if (!hit) hit = hitTestLayers(pt, t);
-
-  if (hit) {
-    if (state.selectedId !== hit.clip.id) {
-      state.selectedId = hit.clip.id;
-      renderTimeline();
-      renderDrawer();
-    }
-    const cur = getClipPropsAt(hit.clip, t);
-    gesture = {
-      mode: hit.mode,
-      clip: hit.clip,
-      startPt: pt,
-      origX: cur.x,
-      origY: cur.y,
-      origZoom: cur.zoom,
-      origRot: cur.rotation,
-      box: hit.box,
-      startDist: Math.hypot(pt.x - hit.box.cx, pt.y - hit.box.cy) || 1,
-      startAngle: Math.atan2(pt.y - hit.box.cy, pt.x - hit.box.cx),
-      pushed: false
-    };
-    paintNeeded = true;
-  } else if (sel && sel.kind === 'base' && isClipVisible(sel, t)) {
-    const cur = getClipPropsAt(sel, t);
-    gesture = { mode: 'move', clip: sel, startPt: pt, origX: cur.x, origY: cur.y, pushed: false };
-  }
-};
-
-canvas.onpointermove = e => {
-  if (!activePointers.has(e.pointerId)) return;
-  const pt = canvasCoords(e);
-  activePointers.set(e.pointerId, pt);
-  if (!gesture) return;
-
-  if (!gesture.pushed) {
-    pushHistory();
-    gesture.pushed = true;
-  }
-
-  if (gesture.mode === 'pinch' && activePointers.size === 2) {
-    const [p1, p2] = [...activePointers.values()];
-    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-    const zoom = clamp(gesture.origZoom * (dist / gesture.startDist), 10, 500);
-    const rot = Math.round(gesture.origRot + (angle - gesture.startAngle) * 180 / Math.PI);
-    setClipVisualProp(gesture.clip, { zoom, rotation: ((rot + 180) % 360 + 360) % 360 - 180 });
-  } else if (gesture.mode === 'move') {
-    let nx = clamp(gesture.origX + ((pt.x - gesture.startPt.x) / canvas.width) * 100, -100, 200);
-    let ny = clamp(gesture.origY + ((pt.y - gesture.startPt.y) / canvas.height) * 100, -100, 200);
-    snapGuideX = Math.abs(nx - 50) < 1.8;
-    snapGuideY = Math.abs(ny - 50) < 1.8;
-    if (snapGuideX) nx = 50;
-    if (snapGuideY) ny = 50;
-    setClipVisualProp(gesture.clip, { x: nx, y: ny });
-  } else if (gesture.mode === 'scale') {
-    const dist = Math.hypot(pt.x - gesture.box.cx, pt.y - gesture.box.cy);
-    const zoom = clamp(gesture.origZoom * (dist / gesture.startDist), 10, 500);
-    setClipVisualProp(gesture.clip, { zoom });
-  } else if (gesture.mode === 'rotate') {
-    const angle = Math.atan2(pt.y - gesture.box.cy, pt.x - gesture.box.cx);
-    let rot = Math.round(gesture.origRot + (angle - gesture.startAngle) * 180 / Math.PI);
-    if (Math.abs(rot % 90) < 4) rot = Math.round(rot / 90) * 90;
-    setClipVisualProp(gesture.clip, { rotation: ((rot + 180) % 360 + 360) % 360 - 180 });
-  }
-  paintNeeded = true;
-};
-
-function endPointer(e) {
-  activePointers.delete(e.pointerId);
-  if (activePointers.size === 0) {
-    if (gesture?.pushed) {
-      renderTimeline();
-      renderDrawer();
-    }
-    gesture = null;
-    snapGuideX = false;
-    snapGuideY = false;
-    paintNeeded = true;
-  }
-}
-canvas.onpointerup = endPointer;
-canvas.onpointercancel = endPointer;
-
-/* ============================================================================
-   PLAYBACK & MEDIA SYNCHRONIZATION
-   ============================================================================ */
-let playAnchor = null;
-
-function computeClipVolume(clip, t) {
-  if (clip.muted) return 0;
-  let vol = (clip.volume ?? 100) / 100;
-  const elapsed = t - clip.start;
-  const remaining = (clip.start + clipTimelineDuration(clip)) - t;
-  if (clip.fadeIn > 0 && elapsed < clip.fadeIn) vol *= clamp(elapsed / clip.fadeIn, 0, 1);
-  if (clip.fadeOut > 0 && remaining < clip.fadeOut) vol *= clamp(remaining / clip.fadeOut, 0, 1);
-  return clamp(vol, 0, 2);
-}
-
+// ... existing code ... -->
 function synchronize(exact) {
   const t = Math.min(state.cursor, Math.max(0, state.duration - 0.001));
+  const nowMs = performance.now();
   for (const c of state.clips) {
     const entry = mediaMap.get(c.id);
     if (!entry?.media) continue;
@@ -2256,60 +1582,39 @@ function synchronize(exact) {
     }
     const target = clamp(c.in + (t - c.start) * (c.speed || 1), 0, Math.max(0, m.duration - 0.01));
     if (m.playbackRate !== (c.speed || 1)) m.playbackRate = c.speed || 1;
-    if (!m.seeking && Math.abs(m.currentTime - target) > (exact ? 0.02 : 0.16)) {
+    // Prevent seek-thrashing on Android: allow wider drift during playback + 600ms cooldown
+    const driftLimit = exact ? 0.02 : 0.38;
+    const canSeek = exact || (nowMs - (entry.lastSeekAt || 0) > 600);
+    if (!m.seeking && canSeek && Math.abs(m.currentTime - target) > driftLimit) {
       m.currentTime = target;
+      entry.lastSeekAt = nowMs;
     }
     if (state.playing && m.paused && !m.ended) m.play().catch(() => {});
     if (!state.playing && !m.paused) m.pause();
   }
 }
-
-async function startPlayback() {
-  if (state.duration <= 0) return;
-  await ensureAudio();
-  if (state.cursor >= state.duration - 0.03) state.cursor = 0;
-  state.playing = true;
-  playAnchor = { from: state.cursor, at: performance.now() };
-  $('playBtn').textContent = '❚❚';
-  synchronize(true);
-}
-
-function stopPlayback() {
-  state.playing = false;
-  playAnchor = null;
-  $('playBtn').textContent = '▶';
-  for (const entry of mediaMap.values()) {
-    if (entry.media && !entry.media.paused) entry.media.pause();
-  }
-}
-
-$('playBtn').onclick = () => state.playing ? stopPlayback() : startPlayback();
-$('backFrameBtn').onclick = () => {
-  stopPlayback();
-  state.cursor = clamp(state.cursor - 1 / state.fps, 0, state.duration);
-  updateClock(); synchronize(true); paintNeeded = true;
-};
-$('nextFrameBtn').onclick = () => {
-  stopPlayback();
-  state.cursor = clamp(state.cursor + 1 / state.fps, 0, state.duration);
-  updateClock(); synchronize(true); paintNeeded = true;
-};
-
+// ... existing code ... -->
 // Main Render Loop
+let lastExportUiUpdate = 0;
 function loop(now) {
   if (state.playing && playAnchor) {
     state.cursor = Math.min(state.duration, playAnchor.from + (now - playAnchor.at) / 1000);
     synchronize(false);
     paint();
-    updateClock();
     if (state.exporting && activeExport) {
-      const pct = Math.min(100, Math.floor((state.cursor / Math.max(0.01, state.duration)) * 100));
-      $('exportPct').textContent = pct + '%';
-      $('exportBar').style.width = pct + '%';
-    }
-    if (state.cursor >= state.duration) {
-      if (state.exporting) finishExport(false);
-      else stopPlayback();
+      // Throttle DOM updates during export to avoid layout thrashing on Android
+      if (now - lastExportUiUpdate > 200) {
+        lastExportUiUpdate = now;
+        const pct = Math.min(100, Math.floor((state.cursor / Math.max(0.01, state.duration)) * 100));
+        $('exportPct').textContent = pct + '%';
+        $('exportBar').style.width = pct + '%';
+      }
+      if (state.cursor >= state.duration && !activeExport.stopping) {
+        finishExport(false);
+      }
+    } else {
+      updateClock();
+      if (state.cursor >= state.duration) stopPlayback();
     }
   } else if (paintNeeded) {
     paint();
@@ -2318,993 +1623,80 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-
-/* ============================================================================
-   CLIP ACTIONS: SPLIT, DUPLICATE, DELETE, REORDER
-   ============================================================================ */
-async function splitSelected() {
-  const c = getSelected();
-  if (!c) return;
-  const localTime = (state.cursor - c.start) * (c.speed || 1) + c.in;
-  if (localTime - c.in < 0.08 || c.out - localTime < 0.08) {
-    showToast('Coloca el cursor dentro del clip para dividir');
-    return;
-  }
-  stopPlayback();
-  pushHistory();
-  const copy = serializeClip(c);
-  copy.id = uid();
-  copy.in = localTime;
-  copy.start = state.cursor;
-  c.out = localTime;
-
-  if (copy.mediaUrl) {
-    await attachMediaToClip(copy, copy.mediaUrl, copy.mediaType);
-  }
-  const idx = state.clips.indexOf(c);
-  state.clips.splice(idx + 1, 0, copy);
-  state.selectedId = copy.id;
-  recalculate();
-  synchronize(true);
-  renderDrawer();
-  showToast('Clip dividido');
-}
-
-async function duplicateSelected() {
-  const c = getSelected();
-  if (!c) return;
-  stopPlayback();
-  pushHistory();
-  const copy = serializeClip(c);
-  copy.id = uid();
-  if (copy.kind !== 'base') copy.start = c.start + clipTimelineDuration(c);
-  if (copy.mediaUrl) {
-    await attachMediaToClip(copy, copy.mediaUrl, copy.mediaType);
-  }
-  const idx = state.clips.indexOf(c);
-  state.clips.splice(idx + 1, 0, copy);
-  state.selectedId = copy.id;
-  recalculate();
-  renderDrawer();
-  showToast('Clip duplicado');
-}
-
-function deleteSelected() {
-  const c = getSelected();
-  if (!c) return;
-  stopPlayback();
-  pushHistory();
-  const idx = state.clips.indexOf(c);
-  state.clips.splice(idx, 1);
-  const entry = mediaMap.get(c.id);
-  if (entry) {
-    entry.media?.pause();
-    entry.source?.disconnect();
-    entry.gain?.disconnect();
-    releaseUrl(entry.url);
-    mediaMap.delete(c.id);
-  }
-  state.selectedId = null;
-  recalculate();
-  renderDrawer();
-  showToast('Clip eliminado');
-}
-
-function reorderSelected(dir) {
-  const c = getSelected();
-  if (!c) return;
-  const sameKind = state.clips.filter(x => x.kind === c.kind);
-  const pos = sameKind.indexOf(c);
-  const target = sameKind[pos + dir];
-  if (!target) return;
-  pushHistory();
-  const iA = state.clips.indexOf(c);
-  const iB = state.clips.indexOf(target);
-  [state.clips[iA], state.clips[iB]] = [state.clips[iB], state.clips[iA]];
-  recalculate();
-  showToast(dir < 0 ? 'Movido atrás / antes' : 'Movido adelante / después');
-}
-
-/* ============================================================================
-   BOTTOM DOCK & SLIDE-UP DRAWER UI
-   ============================================================================ */
-function openDrawer(tool) {
-  state.activeTool = tool;
-  document.querySelectorAll('.dock-btn[data-tool]').forEach(b => {
-    b.classList.toggle('active', b.dataset.tool === tool);
-  });
-  $('drawer').classList.add('open');
-  renderDrawer();
-}
-
-function closeDrawer() {
-  state.activeTool = null;
-  document.querySelectorAll('.dock-btn[data-tool]').forEach(b => b.classList.remove('active'));
-  $('drawer').classList.remove('open');
-}
-
-$('drawerCloseBtn').onclick = closeDrawer;
-$('hdrQuickBtn').onclick = () => openDrawer('hdr');
-$('aspectQuickBtn').onclick = () => {
-  const order = ['9:16', '16:9', '1:1', '4:5'];
-  state.aspect = order[(order.indexOf(state.aspect) + 1) % order.length];
-  $('aspectQuickBtn').textContent = state.aspect;
-  $('expAspect').value = state.aspect;
-  setCanvasResolution(540);
-  showToast('Formato: ' + state.aspect);
-};
-
-document.querySelectorAll('[data-action], .dock-btn[data-tool]').forEach(btn => {
-  btn.onclick = () => {
-    const action = btn.dataset.action;
-    if (action === 'import-base') return $('fileBase').click();
-    if (action === 'import-overlay') return $('fileOverlay').click();
-    if (action === 'import-audio') return $('fileAudio').click();
-    if (action === 'add-text') return addTextClip();
-    if (action === 'add-saber') return addSaberClip();
-    const tool = btn.dataset.tool;
-    if (tool) {
-      if (state.activeTool === tool && window.innerWidth < 900) closeDrawer();
-      else openDrawer(tool);
-    }
-  };
-});
-
-function makeSlider(label, value, min, max, step, unit, onInput) {
-  const wrap = document.createElement('label');
-  wrap.className = 'field';
-  wrap.innerHTML = `<div class="field-head"><span>${label}</span><output>${value}${unit}</output></div>
-    <input type="range" min="${min}" max="${max}" step="${step}" value="${value}">`;
-  const inp = wrap.querySelector('input');
-  const out = wrap.querySelector('output');
-  let pushed = false;
-  inp.onpointerdown = () => { pushed = false; };
-  inp.oninput = () => {
-    if (!pushed) { pushHistory(); pushed = true; }
-    const v = Number(inp.value);
-    out.textContent = (step < 1 ? v.toFixed(2) : Math.round(v)) + unit;
-    onInput(v);
-  };
-  return wrap;
-}
-
-function renderDrawer() {
-  const body = $('drawerBody');
-  const title = $('drawerTitle');
-  const tool = state.activeTool || 'edit';
-  const c = getSelected();
-  body.innerHTML = '';
-
-  // HDR10 Global & Color Engine
-  if (tool === 'hdr') {
-    title.textContent = '✨ Motor HDR10 y Calidad';
-    const h = state.hdr;
-
-    const tog = document.createElement('div');
-    tog.className = 'toggle-row';
-    tog.innerHTML = `<div><strong>Mejorador HDR10</strong><div style="font-size:.73rem;color:var(--muted)">Color Display-P3 · Contraste local y nitidez</div></div>
-      <button class="switch" role="switch" aria-checked="${h.enabled}"></button>`;
-    tog.querySelector('.switch').onclick = () => {
-      pushHistory();
-      h.enabled = !h.enabled;
-      if (h.enabled && h.preset === 'off') applyHdrPreset('vivid');
-      recalculate();
-      renderDrawer();
-    };
-    body.appendChild(tog);
-
-    // Presets
-    const presets = [
-      { id: 'off', label: 'Desactivado' },
-      { id: 'vivid', label: 'HDR10 Vivo' },
-      { id: 'cinema', label: 'HDR10 Cine' },
-      { id: 'sharp', label: 'Ultra Nitidez' }
-    ];
-    const pGrid = document.createElement('div');
-    pGrid.className = 'grid2';
-    for (const p of presets) {
-      const b = document.createElement('button');
-      b.className = 'preset-btn' + (h.preset === p.id ? ' active' : '');
-      b.textContent = p.label;
-      b.onclick = () => { pushHistory(); applyHdrPreset(p.id); recalculate(); renderDrawer(); };
-      pGrid.appendChild(b);
-    }
-    body.appendChild(pGrid);
-
-    body.appendChild(makeSlider('Intensidad HDR10', h.intensity, 0, 100, 1, '%', v => { h.intensity = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Contraste Local HDR', h.localContrast, 0, 100, 1, '%', v => { h.localContrast = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Nitidez / Claridad', h.sharpness, 0, 100, 1, '%', v => { h.sharpness = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Brillo', h.brightness, -50, 50, 1, '', v => { h.brightness = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Contraste', h.contrast, -50, 50, 1, '', v => { h.contrast = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Saturación', h.saturation, -50, 100, 1, '', v => { h.saturation = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Exposición', h.exposure, -50, 50, 1, '', v => { h.exposure = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Temperatura / Calidez', h.warmth, -50, 50, 1, '', v => { h.warmth = v; paintNeeded = true; }));
-    return;
-  }
-
-  // Global Beat / Golpeteos Engine (works with or without clip selected)
-  if (tool === 'beats') {
-    title.textContent = '💥 Golpeteos / Ritmo (BPM)';
-    const bf = state.beatFx;
-
-    const addRow = document.createElement('div');
-    addRow.className = 'grid2';
-    addRow.innerHTML = `<button id="dropBeatBtn" class="primary">⚡ Marcar Golpe aquí</button>
-      <button id="clearBeatsBtn" class="danger" ${state.beats.length ? '' : 'disabled'}>Limpiar (${state.beats.length})</button>`;
-    body.appendChild(addRow);
-    $('dropBeatBtn').onclick = () => {
-      pushHistory();
-      state.beats.push({ id: uid(), time: state.cursor, style: bf.style, intensity: bf.intensity });
-      state.beats.sort((a, b) => a.time - b.time);
-      renderTimeline();
-      renderDrawer();
-      paintNeeded = true;
-      showToast(`Golpe añadido en ${state.cursor.toFixed(2)}s`);
-    };
-    $('clearBeatsBtn').onclick = () => {
-      pushHistory();
-      state.beats = [];
-      renderTimeline();
-      renderDrawer();
-      paintNeeded = true;
-      showToast('Marcadores de golpe eliminados');
-    };
-
-    // Tap Tempo BPM Detector
-    const tapBtn = document.createElement('button');
-    tapBtn.textContent = `🥁 Tocar al Ritmo (Tap BPM: ${bf.bpm})`;
-    tapBtn.style.borderColor = '#ff9f1c';
-    tapBtn.style.color = '#ff9f1c';
-    let tapTimes = [];
-    tapBtn.onclick = () => {
-      const now = performance.now();
-      if (tapTimes.length && now - tapTimes[tapTimes.length - 1] > 2000) tapTimes = [];
-      tapTimes.push(now);
-      if (tapTimes.length > 6) tapTimes.shift();
-      if (tapTimes.length >= 2) {
-        let sum = 0;
-        for (let i = 1; i < tapTimes.length; i++) sum += tapTimes[i] - tapTimes[i - 1];
-        const avgMs = sum / (tapTimes.length - 1);
-        bf.bpm = clamp(Math.round(60000 / avgMs), 60, 190);
-        bf.autoBpm = true;
-        tapBtn.textContent = `🥁 Tocar al Ritmo (Tap BPM: ${bf.bpm})`;
-        paintNeeded = true;
-      }
-    };
-    body.appendChild(tapBtn);
-
-    const tog = document.createElement('div');
-    tog.className = 'toggle-row';
-    tog.innerHTML = `<div><strong>Golpeteo Automático (BPM)</strong><div style="font-size:.73rem;color:var(--muted)">Sincroniza impactos al ritmo de la música</div></div>
-      <button class="switch" role="switch" aria-checked="${bf.autoBpm}"></button>`;
-    tog.querySelector('.switch').onclick = () => {
-      pushHistory();
-      bf.autoBpm = !bf.autoBpm;
-      paintNeeded = true;
-      renderDrawer();
-    };
-    body.appendChild(tog);
-
-    const reactRow = document.createElement('div');
-    reactRow.className = 'grid2';
-    reactRow.innerHTML = `<button id="beatSaberTog" aria-pressed="${bf.affectSaber}">⚡ Saber al Ritmo</button>
-      <button id="beat3dTog" aria-pressed="${bf.affect3d}">🧊 3D al Ritmo</button>`;
-    body.appendChild(reactRow);
-    $('beatSaberTog').onclick = () => { pushHistory(); bf.affectSaber = !bf.affectSaber; renderDrawer(); paintNeeded = true; };
-    $('beat3dTog').onclick = () => { pushHistory(); bf.affect3d = !bf.affect3d; renderDrawer(); paintNeeded = true; };
-
-    const styleSel = document.createElement('label');
-    styleSel.className = 'field';
-    styleSel.innerHTML = `Estilo de Golpeteo<select>
-      <option value="punch" ${bf.style === 'punch' ? 'selected' : ''}>Golpe Bass (Zoom Punch + RGB)</option>
-      <option value="shake" ${bf.style === 'shake' ? 'selected' : ''}>Sacudida Cámara (Camera Shake)</option>
-      <option value="glitch" ${bf.style === 'glitch' ? 'selected' : ''}>Impacto Glitch + RGB</option>
-      <option value="flash3d" ${bf.style === 'flash3d' ? 'selected' : ''}>Flash + Rebote 3D</option>
-    </select>`;
-    styleSel.querySelector('select').onchange = e => { pushHistory(); bf.style = e.target.value; paintNeeded = true; };
-    body.appendChild(styleSel);
-
-    body.appendChild(makeSlider('Ritmo (BPM)', bf.bpm, 60, 190, 1, ' BPM', v => { bf.bpm = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Intensidad del Golpe', bf.intensity, 10, 100, 1, '%', v => { bf.intensity = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Destello (Flash)', bf.flash, 0, 100, 1, '%', v => { bf.flash = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('RGB Split en Golpe', bf.rgbHit, 0, 100, 1, '%', v => { bf.rgbHit = v; paintNeeded = true; }));
-    return;
-  }
-
-  if (!c) {
-    title.textContent = 'Inspector';
-    body.innerHTML = '<div style="color:var(--muted);padding:12px 0;text-align:center">Toca un clip en la línea de tiempo o directamente en la vista previa para editarlo.</div>';
-    return;
-  }
-
-  const cur = getClipPropsAt(c, state.cursor);
-
-  if (tool === 'edit') {
-    title.textContent = '✂️ Editar: ' + (c.kind === 'text' ? c.text.content : c.name);
-    const row = document.createElement('div');
-    row.className = 'grid3';
-    row.innerHTML = `<button id="actSplit">Dividir</button><button id="actDup">Duplicar</button><button id="actDel" class="danger">Eliminar</button>`;
-    body.appendChild(row);
-    $('actSplit').onclick = splitSelected;
-    $('actDup').onclick = duplicateSelected;
-    $('actDel').onclick = deleteSelected;
-
-    const ord = document.createElement('div');
-    ord.className = 'grid2';
-    ord.innerHTML = `<button id="actPrev">${c.kind === 'base' ? '◀ Mover antes' : '▼ Enviar atrás'}</button>
-      <button id="actNext">${c.kind === 'base' ? 'Mover después ▶' : '▲ Traer al frente'}</button>`;
-    body.appendChild(ord);
-    $('actPrev').onclick = () => reorderSelected(-1);
-    $('actNext').onclick = () => reorderSelected(1);
-
-    const maxOut = (c.kind === 'text' || c.mediaType === 'image' || c.mediaType === 'saber') ? 300 : c.sourceDuration;
-    body.appendChild(makeSlider('Recorte Inicio (s)', Number(c.in.toFixed(2)), 0, Math.max(0, c.out - 0.1), 0.05, 's', v => {
-      c.in = v; recalculate(); synchronize(true);
-    }));
-    body.appendChild(makeSlider('Recorte Fin (s)', Number(c.out.toFixed(2)), c.in + 0.1, maxOut, 0.05, 's', v => {
-      c.out = v; recalculate(); synchronize(true);
-    }));
-  } else if (tool === 'transform') {
-    title.textContent = '📐 Transformar';
-    if (c.kind === 'audio') {
-      body.innerHTML = '<div style="color:var(--muted)">El clip seleccionado es de audio.</div>';
-      return;
-    }
-    const btns = document.createElement('div');
-    btns.className = 'grid3';
-    btns.innerHTML = `<button id="rot90">↻ 90°</button><button id="flipH">⇄ Voltear H</button><button id="flipV">⇅ Voltear V</button>`;
-    body.appendChild(btns);
-    $('rot90').onclick = () => { pushHistory(); setClipVisualProp(c, { rotation: ((cur.rotation + 90 + 180) % 360) - 180 }); renderDrawer(); };
-    $('flipH').onclick = () => { pushHistory(); c.flipH = !c.flipH; paintNeeded = true; };
-    $('flipV').onclick = () => { pushHistory(); c.flipV = !c.flipV; paintNeeded = true; };
-
-    body.appendChild(makeSlider('Escala / Zoom', Math.round(cur.zoom), 10, 400, 1, '%', v => setClipVisualProp(c, { zoom: v })));
-    body.appendChild(makeSlider('Rotación', Math.round(cur.rotation), -180, 180, 1, '°', v => setClipVisualProp(c, { rotation: v })));
-    body.appendChild(makeSlider('Posición X', Math.round(cur.x), -100, 200, 1, '%', v => setClipVisualProp(c, { x: v })));
-    body.appendChild(makeSlider('Posición Y', Math.round(cur.y), -100, 200, 1, '%', v => setClipVisualProp(c, { y: v })));
-
-    if (c.kind === 'base') {
-      const f = document.createElement('label');
-      f.className = 'field';
-      f.innerHTML = `Ajuste de encuadre<select><option value="cover" ${c.fit === 'cover' ? 'selected' : ''}>Llenar pantalla (Cover)</option><option value="contain" ${c.fit === 'contain' ? 'selected' : ''}>Mostrar completo (Contain)</option></select>`;
-      f.querySelector('select').onchange = e => { pushHistory(); c.fit = e.target.value; paintNeeded = true; };
-      body.appendChild(f);
-    }
-  } else if (tool === 'speed') {
-    title.textContent = '⚡ Velocidad';
-    body.appendChild(makeSlider('Velocidad de reproducción', c.speed, 0.25, 4, 0.05, 'x', v => {
-      c.speed = v; recalculate(); synchronize(true);
-    }));
-    const quick = document.createElement('div');
-    quick.className = 'row';
-    [0.5, 1, 1.5, 2, 3].forEach(sp => {
-      const b = document.createElement('button');
-      b.textContent = sp + 'x';
-      b.className = c.speed === sp ? 'primary' : '';
-      b.onclick = () => { pushHistory(); c.speed = sp; recalculate(); synchronize(true); renderDrawer(); };
-      quick.appendChild(b);
-    });
-    body.appendChild(quick);
-  } else if (tool === 'blend') {
-    title.textContent = '🌗 Opacidad y Fusión (AE Alpha)';
-    if (c.kind === 'audio') { body.innerHTML = '<div style="color:var(--muted)">No aplica a clips de audio.</div>'; return; }
-    body.appendChild(makeSlider('Opacidad', Math.round(cur.opacity), 0, 100, 1, '%', v => setClipVisualProp(c, { opacity: v })));
-    const sel = document.createElement('label');
-    sel.className = 'field';
-    sel.innerHTML = `Modo de fusión (Quitar fondo negro de After Effects)<select>
-      <option value="source-over" ${c.blend === 'source-over' ? 'selected' : ''}>Normal (Alpha PNG/WebM)</option>
-      <option value="screen" ${c.blend === 'screen' ? 'selected' : ''}>Pantalla / Screen (Quita fondo negro)</option>
-      <option value="lighter" ${c.blend === 'lighter' ? 'selected' : ''}>Añadir / Add AE (Brillo Saber / Rayos)</option>
-      <option value="color-dodge" ${c.blend === 'color-dodge' ? 'selected' : ''}>Sobreexponer Color (Glow Intenso)</option>
-      <option value="multiply" ${c.blend === 'multiply' ? 'selected' : ''}>Multiplicar (Multiply)</option>
-      <option value="overlay" ${c.blend === 'overlay' ? 'selected' : ''}>Superponer (Overlay)</option>
-      <option value="lighten" ${c.blend === 'lighten' ? 'selected' : ''}>Aclarar (Lighten)</option>
-    </select>`;
-    sel.querySelector('select').onchange = e => { pushHistory(); c.blend = e.target.value; paintNeeded = true; };
-    body.appendChild(sel);
-    const quickAe = document.createElement('button');
-    quickAe.className = 'primary';
-    quickAe.textContent = '✨ Modo Overlay AE (Quitar Fondo Negro)';
-    quickAe.onclick = () => { pushHistory(); c.blend = 'lighter'; paintNeeded = true; renderDrawer(); showToast('Modo Añadir (AE) activado'); };
-    body.appendChild(quickAe);
-  } else if (tool === 'vfx') {
-    title.textContent = '⚡ Plugin Saber (Transparente) y VFX';
-    if (c.kind === 'audio') { body.innerHTML = '<div style="color:var(--muted)">Selecciona un Video, Capa, Saber o Texto para aplicar Saber y VFX.</div>'; return; }
-    c.saber ??= { enabled: false, preset: 'electric', color: '#00aaff', coreColor: '#ffffff', width: 6, glow: 26, energy: 78, speed: 1, startOffset: 0, endOffset: 100, maskOffset: 0, autoTravel: false, beatReactive: true, transparentOnly: false };
-    c.vfx ??= { rgbSplit: 0, glitch: 0, radialBlur: 0 };
-
-    const tog = document.createElement('div');
-    tog.className = 'toggle-row';
-    tog.innerHTML = `<div><strong>Activar Plugin Saber (AE)</strong><div style="font-size:.73rem;color:var(--muted)">Rayos, Fuego, Portal y Neón transparente</div></div>
-      <button class="switch" role="switch" aria-checked="${c.saber.enabled}"></button>`;
-    tog.querySelector('.switch').onclick = () => { pushHistory(); c.saber.enabled = !c.saber.enabled; paintNeeded = true; renderDrawer(); };
-    body.appendChild(tog);
-
-    // Full Saber Plugin Preset Grid
-    const pGrid = document.createElement('div');
-    pGrid.className = 'grid2';
-    Object.entries(SABER_PRESETS).forEach(([key, pr]) => {
-      const b = document.createElement('button');
-      b.textContent = pr.label;
-      b.style.fontSize = '.76rem';
-      if (c.saber.preset === key && c.saber.enabled) {
-        b.style.borderColor = pr.color;
-        b.style.color = pr.color;
-        b.style.background = 'rgba(255,255,255,.06)';
-      }
-      b.onclick = () => {
-        pushHistory();
-        Object.assign(c.saber, { enabled: true, preset: key, color: pr.color, coreColor: pr.core, width: pr.width, glow: pr.glow, energy: pr.energy });
-        paintNeeded = true;
-        renderDrawer();
-      };
-      pGrid.appendChild(b);
-    });
-    body.appendChild(pGrid);
-
-    const flags = document.createElement('div');
-    flags.className = 'grid2';
-    flags.innerHTML = `<button id="saberTransBtn" aria-pressed="${Boolean(c.saber.transparentOnly)}">Solo Saber (Alpha)</button>
-      <button id="saberTravelBtn" aria-pressed="${Boolean(c.saber.autoTravel)}">↻ Girar Rayo Auto</button>`;
-    body.appendChild(flags);
-    $('saberTransBtn').onclick = () => { pushHistory(); c.saber.transparentOnly = !c.saber.transparentOnly; paintNeeded = true; renderDrawer(); };
-    $('saberTravelBtn').onclick = () => { pushHistory(); c.saber.autoTravel = !c.saber.autoTravel; paintNeeded = true; renderDrawer(); };
-
-    const maskSel = document.createElement('label');
-    maskSel.className = 'field';
-    maskSel.innerHTML = `Forma / Máscara del Saber<select>
-      <option value="none" ${(c.mask || 'none') === 'none' ? 'selected' : ''}>Rectángulo completo</option>
-      <option value="circle" ${c.mask === 'circle' ? 'selected' : ''}>Círculo (Orbe / Portal)</option>
-      <option value="rounded" ${c.mask === 'rounded' ? 'selected' : ''}>Bordes Redondeados</option>
-    </select>`;
-    maskSel.querySelector('select').onchange = e => { pushHistory(); c.mask = e.target.value; paintNeeded = true; };
-    body.appendChild(maskSel);
-
-    const colPick = document.createElement('div');
-    colPick.className = 'grid2';
-    colPick.innerHTML = `<label class="field">Color Energía<input type="color" id="sabCol" value="${c.saber.color}"></label>
-      <label class="field">Color Núcleo<input type="color" id="sabCore" value="${c.saber.coreColor || '#ffffff'}"></label>`;
-    body.appendChild(colPick);
-    $('sabCol').oninput = e => { c.saber.color = e.target.value; c.saber.enabled = true; paintNeeded = true; };
-    $('sabCore').oninput = e => { c.saber.coreColor = e.target.value; c.saber.enabled = true; paintNeeded = true; };
-
-    body.appendChild(makeSlider('Inicio de Trazo (Start Offset)', Math.round(cur.saberStart ?? c.saber.startOffset ?? 0), 0, 100, 1, '%', v => setClipVisualProp(c, { saberStart: v })));
-    body.appendChild(makeSlider('Fin de Trazo (End Offset)', Math.round(cur.saberEnd ?? c.saber.endOffset ?? 100), 0, 100, 1, '%', v => setClipVisualProp(c, { saberEnd: v })));
-    body.appendChild(makeSlider('Posición en Borde (Mask Offset)', Math.round(cur.saberOffset ?? c.saber.maskOffset ?? 0), 0, 360, 1, '°', v => setClipVisualProp(c, { saberOffset: v })));
-    body.appendChild(makeSlider('Grosor del Núcleo', c.saber.width, 2, 20, 1, 'px', v => { c.saber.width = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Brillo / Glow', c.saber.glow, 4, 60, 1, 'px', v => { c.saber.glow = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Distorsión / Energía', c.saber.energy, 0, 100, 1, '%', v => { c.saber.energy = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Velocidad Evolución', c.saber.speed ?? 1, 0.2, 3, 0.1, 'x', v => { c.saber.speed = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('RGB Split (Aberración)', c.vfx.rgbSplit, 0, 100, 1, '%', v => { c.vfx.rgbSplit = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Glitch Digital', c.vfx.glitch, 0, 100, 1, '%', v => { c.vfx.glitch = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Desenfoque Zoom (Blur)', c.vfx.radialBlur, 0, 100, 1, '%', v => { c.vfx.radialBlur = v; paintNeeded = true; }));
-  } else if (tool === 'fx3d') {
-    title.textContent = '🧊 Efectos 3D, Giros y Transiciones';
-    if (c.kind === 'audio') { body.innerHTML = '<div style="color:var(--muted)">Selecciona un clip visual para efectos 3D y transiciones.</div>'; return; }
-    c.fx3d ??= { tiltX: 0, tiltY: 0, swing: false, swingSpeed: 1.4, swingAmp: 18, spinY: 0, spinX: 0, spinZ: 0 };
-    c.transIn ??= { type: 'none', duration: 0.45 };
-    c.transOut ??= { type: 'none', duration: 0.45 };
-
-    const transOptions = `
-      <option value="none">Ninguna</option>
-      <option value="zoom-in">Zoom In + Blur (AE)</option>
-      <option value="zoom-out">Zoom Out + Blur</option>
-      <option value="spin-3d">Giro 3D Dinámico</option>
-      <option value="whip-left">Latigazo Izquierda (Whip)</option>
-      <option value="whip-right">Latigazo Derecha (Whip)</option>
-      <option value="flash">Flash Blanco Impacto</option>
-      <option value="glitch">Corte Glitch</option>`;
-
-    const tGrid = document.createElement('div');
-    tGrid.className = 'grid2';
-    tGrid.innerHTML = `<label class="field">Transición Entrada<select id="tInSel">${transOptions}</select></label>
-      <label class="field">Transición Salida<select id="tOutSel">${transOptions}</select></label>`;
-    body.appendChild(tGrid);
-    $('tInSel').value = c.transIn.type;
-    $('tOutSel').value = c.transOut.type;
-    $('tInSel').onchange = e => { pushHistory(); c.transIn.type = e.target.value; paintNeeded = true; };
-    $('tOutSel').onchange = e => { pushHistory(); c.transOut.type = e.target.value; paintNeeded = true; };
-
-    body.appendChild(makeSlider('Duración Transiciones', c.transIn.duration, 0.15, 1.5, 0.05, 's', v => {
-      c.transIn.duration = v; c.transOut.duration = v; paintNeeded = true;
-    }));
-
-    const sw = document.createElement('div');
-    sw.className = 'toggle-row';
-    sw.innerHTML = `<div><strong>Oscilación 3D Automática</strong><div style="font-size:.73rem;color:var(--muted)">Movimiento de cámara flotante 3D</div></div>
-      <button class="switch" role="switch" aria-checked="${c.fx3d.swing}"></button>`;
-    sw.querySelector('.switch').onclick = () => { pushHistory(); c.fx3d.swing = !c.fx3d.swing; paintNeeded = true; renderDrawer(); };
-    body.appendChild(sw);
-
-    body.appendChild(makeSlider('Giro / Perspectiva 3D Y (Clave)', Math.round(cur.tiltY ?? c.fx3d.tiltY ?? 0), -360, 360, 1, '°', v => setClipVisualProp(c, { tiltY: v })));
-    body.appendChild(makeSlider('Giro / Perspectiva 3D X (Clave)', Math.round(cur.tiltX ?? c.fx3d.tiltX ?? 0), -360, 360, 1, '°', v => setClipVisualProp(c, { tiltX: v })));
-    body.appendChild(makeSlider('Giro Continuo 3D Eje Y', c.fx3d.spinY || 0, -2, 2, 0.1, ' v/s', v => { c.fx3d.spinY = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Giro Continuo 3D Eje X', c.fx3d.spinX || 0, -2, 2, 0.1, ' v/s', v => { c.fx3d.spinX = v; paintNeeded = true; }));
-    body.appendChild(makeSlider('Giro Continuo Eje Z (Ruleta)', c.fx3d.spinZ || 0, -2, 2, 0.1, ' v/s', v => { c.fx3d.spinZ = v; paintNeeded = true; }));
-    if (c.fx3d.swing) {
-      body.appendChild(makeSlider('Velocidad Oscilación 3D', c.fx3d.swingSpeed, 0.3, 4, 0.1, 'x', v => { c.fx3d.swingSpeed = v; paintNeeded = true; }));
-      body.appendChild(makeSlider('Amplitud 3D', c.fx3d.swingAmp, 5, 45, 1, '°', v => { c.fx3d.swingAmp = v; paintNeeded = true; }));
-    }
-  } else if (tool === 'chroma') {
-    title.textContent = '🟢 Chroma Key (Pantalla Verde)';
-    if (c.kind !== 'overlay') {
-      body.innerHTML = '<div style="color:var(--muted)">Selecciona una Capa / Superposición para usar Chroma Key.</div>';
-      return;
-    }
-    const tog = document.createElement('div');
-    tog.className = 'toggle-row';
-    tog.innerHTML = `<strong>Activar Chroma Key</strong><button class="switch" role="switch" aria-checked="${c.chroma.enabled}"></button>`;
-    tog.querySelector('.switch').onclick = () => { pushHistory(); c.chroma.enabled = !c.chroma.enabled; paintNeeded = true; renderDrawer(); };
-    body.appendChild(tog);
-
-    const colors = document.createElement('div');
-    colors.className = 'grid3';
-    [['Verde', '#00ff00'], ['Fucsia', '#ff00ff'], ['Azul', '#0000ff']].forEach(([lbl, hex]) => {
-      const b = document.createElement('button');
-      b.textContent = lbl;
-      b.style.borderColor = c.chroma.color === hex ? 'var(--accent)' : '';
-      b.onclick = () => { pushHistory(); c.chroma.color = hex; c.chroma.enabled = true; paintNeeded = true; renderDrawer(); };
-      colors.appendChild(b);
-    });
-    body.appendChild(colors);
-
-    const cp = document.createElement('label');
-    cp.className = 'field';
-    cp.innerHTML = `Color personalizado<input type="color" value="${c.chroma.color}">`;
-    cp.querySelector('input').oninput = e => { c.chroma.color = e.target.value; paintNeeded = true; };
-    body.appendChild(cp);
-
-    body.appendChild(makeSlider('Tolerancia / Sensibilidad', c.chroma.tolerance, 5, 100, 1, '%', v => { c.chroma.tolerance = v; paintNeeded = true; }));
-  } else if (tool === 'keyframes') {
-    title.textContent = '◇ Fotogramas Clave (2D + 3D + Saber)';
-    if (c.kind === 'audio') { body.innerHTML = '<div style="color:var(--muted)">No aplica a audio.</div>'; return; }
-    const localTime = clamp((state.cursor - c.start) * (c.speed || 1) + c.in, c.in, c.out);
-    const hasKey = c.keys.findIndex(k => Math.abs(k.time - localTime) < 0.04) >= 0;
-    const row = document.createElement('div');
-    row.className = 'grid2';
-    row.innerHTML = `<button id="addKfBtn" class="primary">◇ Añadir Clave</button><button id="remKfBtn" class="danger" ${hasKey ? '' : 'disabled'}>Quitar Clave</button>`;
-    body.appendChild(row);
-    $('addKfBtn').onclick = () => {
-      pushHistory();
-      addOrUpdateKeyframe(c, localTime, getClipPropsAt(c, state.cursor));
-      renderTimeline(); renderDrawer();
-      showToast('Fotograma clave guardado (2D + 3D + Saber)');
-    };
-    $('remKfBtn').onclick = () => {
-      const idx = c.keys.findIndex(k => Math.abs(k.time - localTime) < 0.04);
-      if (idx >= 0) { pushHistory(); c.keys.splice(idx, 1); renderTimeline(); renderDrawer(); paintNeeded = true; }
-    };
-
-    const easeSel = document.createElement('label');
-    easeSel.className = 'field';
-    easeSel.innerHTML = `Curva de Velocidad (Graph Editor AE)<select>
-      <option value="ae-snap" ${(c.easing || 'ae-snap') === 'ae-snap' ? 'selected' : ''}>Rápido AE (Speed Graph)</option>
-      <option value="ease" ${c.easing === 'ease' ? 'selected' : ''}>Suave (Ease In-Out)</option>
-      <option value="overshoot" ${c.easing === 'overshoot' ? 'selected' : ''}>Rebote Elástico (Overshoot)</option>
-      <option value="linear" ${c.easing === 'linear' ? 'selected' : ''}>Lineal Constante</option>
-    </select>`;
-    easeSel.querySelector('select').onchange = e => { pushHistory(); c.easing = e.target.value; paintNeeded = true; };
-    body.appendChild(easeSel);
-
-    // 1-Tap Keyframe Animation Presets (3D Spin, Zoom Spin, Draw Saber)
-    const kfPresets = document.createElement('div');
-    kfPresets.className = 'grid2';
-    kfPresets.innerHTML = `<button id="kfSpin3d">🌀 Giro 3D 360°</button>
-      <button id="kfZoomSpin">⚡ Zoom + Giro AE</button>
-      <button id="kfFlipX">🔄 Flip 3D Vertical</button>
-      <button id="kfSaberDraw">✨ Dibujar Saber 0→100%</button>`;
-    body.appendChild(kfPresets);
-
-    const applyKfAnim = (fn, label) => {
-      pushHistory();
-      const baseP = getClipPropsAt(c, state.cursor);
-      const t0 = localTime;
-      const t1 = Math.min(c.out, localTime + 0.65 * (c.speed || 1));
-      fn(baseP, t0, t1);
-      renderTimeline(); renderDrawer(); paintNeeded = true;
-      showToast(`Animación "${label}" creada con claves`);
-    };
-    $('kfSpin3d').onclick = () => applyKfAnim((bp, t0, t1) => {
-      addOrUpdateKeyframe(c, t0, { ...bp, tiltY: 0 });
-      addOrUpdateKeyframe(c, t1, { ...bp, tiltY: 360 });
-    }, 'Giro 3D 360°');
-    $('kfZoomSpin').onclick = () => applyKfAnim((bp, t0, t1) => {
-      addOrUpdateKeyframe(c, t0, { ...bp, zoom: bp.zoom * 1.45, rotation: bp.rotation - 35, tiltY: -45 });
-      addOrUpdateKeyframe(c, t1, { ...bp, zoom: bp.zoom, rotation: bp.rotation, tiltY: 0 });
-    }, 'Zoom + Giro AE');
-    $('kfFlipX').onclick = () => applyKfAnim((bp, t0, t1) => {
-      addOrUpdateKeyframe(c, t0, { ...bp, tiltX: 0 });
-      addOrUpdateKeyframe(c, t1, { ...bp, tiltX: 360 });
-    }, 'Flip 3D Vertical');
-    $('kfSaberDraw').onclick = () => applyKfAnim((bp, t0, t1) => {
-      c.saber.enabled = true;
-      addOrUpdateKeyframe(c, t0, { ...bp, saberStart: 0, saberEnd: 0, saberOffset: 0 });
-      addOrUpdateKeyframe(c, t1, { ...bp, saberStart: 0, saberEnd: 100, saberOffset: 180 });
-    }, 'Dibujar Saber');
-
-    const info = document.createElement('div');
-    info.className = 'info-note';
-    info.textContent = `Este clip tiene ${c.keys.length} clave(s). Los fotogramas clave animan posición, zoom, rotación, giros 3D (X/Y) y el recorrido del rayo Saber.`;
-    body.appendChild(info);
-  } else if (tool === 'audio') {
-    title.textContent = '🔊 Audio y Volumen';
-    if (c.kind === 'text' || c.mediaType === 'image') {
-      body.innerHTML = '<div style="color:var(--muted)">Este clip no contiene pista de audio.</div>';
-      return;
-    }
-    const tog = document.createElement('div');
-    tog.className = 'toggle-row';
-    tog.innerHTML = `<strong>Silenciar clip</strong><button class="switch" role="switch" aria-checked="${c.muted}"></button>`;
-    tog.querySelector('.switch').onclick = () => { pushHistory(); c.muted = !c.muted; synchronize(false); renderDrawer(); };
-    body.appendChild(tog);
-
-    body.appendChild(makeSlider('Volumen', c.volume, 0, 200, 1, '%', v => { c.volume = v; if (v > 0) c.muted = false; synchronize(false); }));
-    body.appendChild(makeSlider('Fade In (Entrada)', c.fadeIn, 0, 5, 0.1, 's', v => { c.fadeIn = v; }));
-    body.appendChild(makeSlider('Fade Out (Salida)', c.fadeOut, 0, 5, 0.1, 's', v => { c.fadeOut = v; }));
-  } else if (tool === 'text') {
-    title.textContent = '🔤 Estilo de Texto';
-    if (c.kind !== 'text') {
-      const btn = document.createElement('button');
-      btn.className = 'primary';
-      btn.textContent = '+ Añadir nueva capa de texto';
-      btn.onclick = addTextClip;
-      body.appendChild(btn);
-      return;
-    }
-    const ta = document.createElement('label');
-    ta.className = 'field';
-    ta.innerHTML = `Contenido<textarea rows="2">${c.text.content}</textarea>`;
-    ta.querySelector('textarea').oninput = e => { c.text.content = e.target.value; renderTimeline(); paintNeeded = true; };
-    body.appendChild(ta);
-
-    const fontSel = document.createElement('label');
-    fontSel.className = 'field';
-    fontSel.innerHTML = `Fuente<select>
-      <option value="Inter, system-ui, sans-serif">Sans Moderna</option>
-      <option value="Impact, Arial Black, sans-serif">Impact / Titular</option>
-      <option value="Georgia, serif">Serif Elegante</option>
-      <option value="ui-monospace, monospace">Monospace</option>
-    </select>`;
-    fontSel.querySelector('select').value = c.text.font;
-    fontSel.querySelector('select').onchange = e => { pushHistory(); c.text.font = e.target.value; paintNeeded = true; };
-    body.appendChild(fontSel);
-
-    body.appendChild(makeSlider('Tamaño', c.text.size, 16, 120, 1, 'px', v => { c.text.size = v; paintNeeded = true; }));
-
-    const colors = document.createElement('div');
-    colors.className = 'grid2';
-    colors.innerHTML = `<label class="field">Color texto<input type="color" id="tc" value="${c.text.color}"></label>
-      <label class="field">Color borde<input type="color" id="sc" value="${c.text.strokeColor}"></label>`;
-    body.appendChild(colors);
-    $('tc').oninput = e => { c.text.color = e.target.value; paintNeeded = true; };
-    $('sc').oninput = e => { c.text.strokeColor = e.target.value; paintNeeded = true; };
-
-    body.appendChild(makeSlider('Grosor de borde', c.text.strokeWidth, 0, 14, 1, 'px', v => { c.text.strokeWidth = v; paintNeeded = true; }));
-
-    const bgRow = document.createElement('div');
-    bgRow.className = 'grid2';
-    bgRow.innerHTML = `<button id="togBg" aria-pressed="${c.text.bgEnabled}">Fondo: ${c.text.bgEnabled ? 'Sí' : 'No'}</button>
-      <button id="togSh" aria-pressed="${c.text.shadow}">Sombra: ${c.text.shadow ? 'Sí' : 'No'}</button>`;
-    body.appendChild(bgRow);
-    $('togBg').onclick = () => { pushHistory(); c.text.bgEnabled = !c.text.bgEnabled; paintNeeded = true; renderDrawer(); };
-    $('togSh').onclick = () => { pushHistory(); c.text.shadow = !c.text.shadow; paintNeeded = true; renderDrawer(); };
-  }
-}
-
-function applyHdrPreset(id) {
-  const h = state.hdr;
-  h.preset = id;
-  if (id === 'off') {
-    h.enabled = false;
-    Object.assign(h, { brightness: 0, contrast: 0, saturation: 0, exposure: 0, warmth: 0, sharpness: 0, localContrast: 0 });
-  } else if (id === 'vivid') {
-    h.enabled = true;
-    Object.assign(h, { intensity: 80, brightness: 4, contrast: 14, saturation: 24, exposure: 5, warmth: 4, sharpness: 45, localContrast: 55 });
-  } else if (id === 'cinema') {
-    h.enabled = true;
-    Object.assign(h, { intensity: 75, brightness: -2, contrast: 18, saturation: 10, exposure: 2, warmth: 12, sharpness: 35, localContrast: 65 });
-  } else if (id === 'sharp') {
-    h.enabled = true;
-    Object.assign(h, { intensity: 85, brightness: 2, contrast: 16, saturation: 12, exposure: 0, warmth: 0, sharpness: 90, localContrast: 70 });
-  }
-}
-
-/* ============================================================================
-   EXPORT ENGINE (MP4 / WEBM / TRANSPARENT ANIMATED GIF · HDR10)
-   ============================================================================ */
-let activeExport = null;
-let lastDownloadUrl = null;
-let gifTransparent = true;
-
-// Pure-JS GIF89a Encoder with 1-bit Alpha Transparency (252 RGB cube + 3 grays + index 255 transparent)
-function encodeTransparentGif(frames, width, height, delayCs) {
-  const out = [];
-  const pushStr = s => { for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i)); };
-  const pushU16 = v => { out.push(v & 0xff, (v >> 8) & 0xff); };
-
-  // Build 256-color Global Color Table (6x7x6 cube = 252 + 3 extra grays + index 255 transparent)
-  const palette = new Uint8Array(256 * 3);
-  let p = 0;
-  for (let r = 0; r < 6; r++) {
-    for (let g = 0; g < 7; g++) {
-      for (let b = 0; b < 6; b++) {
-        palette[p++] = Math.round(r * 255 / 5);
-        palette[p++] = Math.round(g * 255 / 6);
-        palette[p++] = Math.round(b * 255 / 5);
-      }
-    }
-  }
-  // Indices 252..254: neutral grays; Index 255: transparent key
-  palette.set([64, 64, 64, 128, 128, 128, 192, 192, 192, 0, 0, 0], 252 * 3);
-
-  // Header + Logical Screen Descriptor
-  pushStr('GIF89a');
-  pushU16(width);
-  pushU16(height);
-  out.push(0xf7, 255, 0); // Global color table (256 colors), bg index 255
-  for (let i = 0; i < palette.length; i++) out.push(palette[i]);
-
-  // NETSCAPE2.0 Infinite Loop Extension
-  out.push(0x21, 0xff, 0x0b);
-  pushStr('NETSCAPE2.0');
-  out.push(0x03, 0x01, 0x00, 0x00, 0x00);
-
-  const lzwEncode = pixels => {
-    out.push(8); // LZW min code size
-    let bitBuf = 0, bitCount = 0;
-    const block = [];
-    const flushBlock = () => {
-      if (!block.length) return;
-      out.push(block.length);
-      for (let i = 0; i < block.length; i++) out.push(block[i]);
-      block.length = 0;
-    };
-    const writeCode = (code, size) => {
-      bitBuf |= (code << bitCount);
-      bitCount += size;
-      while (bitCount >= 8) {
-        block.push(bitBuf & 0xff);
-        if (block.length === 255) flushBlock();
-        bitBuf >>= 8;
-        bitCount -= 8;
-      }
-    };
-
-    const clearCode = 256, eoiCode = 257;
-    const dict = new Map();
-    let nextCode = 258, codeSize = 9;
-    writeCode(clearCode, codeSize);
-
-    let prefix = pixels[0];
-    for (let i = 1; i < pixels.length; i++) {
-      const k = pixels[i];
-      const key = (prefix << 8) | k;
-      const found = dict.get(key);
-      if (found !== undefined) {
-        prefix = found;
-      } else {
-        writeCode(prefix, codeSize);
-        if (nextCode < 4096) {
-          dict.set(key, nextCode++);
-          if (nextCode > (1 << codeSize) && codeSize < 12) codeSize++;
-        } else {
-          writeCode(clearCode, codeSize);
-          dict.clear();
-          nextCode = 258;
-          codeSize = 9;
-        }
-        prefix = k;
-      }
-    }
-    writeCode(prefix, codeSize);
-    writeCode(eoiCode, codeSize);
-    if (bitCount > 0) block.push(bitBuf & 0xff);
-    flushBlock();
-    out.push(0x00); // Block terminator
-  };
-
-  for (const rgba of frames) {
-    // Graphic Control Extension: disposal=2 (restore bg so transparent frames don't smear) + transparent flag
-    out.push(0x21, 0xf9, 0x04, 0x09);
-    pushU16(delayCs);
-    out.push(255, 0x00); // Transparent index = 255
-
-    // Image Descriptor
-    out.push(0x2c);
-    pushU16(0); pushU16(0); pushU16(width); pushU16(height);
-    out.push(0x00);
-
-    // Quantize RGBA to palette indices
-    const pixels = new Uint8Array(width * height);
-    for (let i = 0, j = 0; i < rgba.length; i += 4, j++) {
-      if (rgba[i + 3] < 32) {
-        pixels[j] = 255;
-      } else {
-        const ri = Math.round(rgba[i] * 5 / 255);
-        const gi = Math.round(rgba[i + 1] * 6 / 255);
-        const bi = Math.round(rgba[i + 2] * 5 / 255);
-        pixels[j] = ri * 42 + gi * 6 + bi;
-      }
-    }
-    lzwEncode(pixels);
-  }
-
-  out.push(0x3b); // GIF Trailer
-  return new Blob([new Uint8Array(out)], { type: 'image/gif' });
-}
-
-function updateExportFormatUI() {
-  const isGif = $('expFormat').value === 'gif';
-  $('expTransparentWrap').hidden = !isGif;
-  $('expQualityWrap').hidden = isGif;
-}
-$('expFormat').onchange = updateExportFormatUI;
-$('expTransparentSwitch').onclick = () => {
-  gifTransparent = !gifTransparent;
-  $('expTransparentSwitch').setAttribute('aria-checked', String(gifTransparent));
-};
-
-$('openExportBtn').onclick = () => {
-  stopPlayback();
-  $('expAspect').value = state.aspect;
-  updateExportFormatUI();
-  $('exportModal').hidden = false;
-  $('exportProgressBox').hidden = true;
-  $('downloadLink').hidden = true;
-  $('cancelExportBtn').hidden = true;
-  $('startExportBtn').disabled = false;
-};
-$('closeExportBtn').onclick = () => {
-  if (state.exporting) return;
-  $('exportModal').hidden = true;
-};
-$('expAspect').onchange = e => {
-  state.aspect = e.target.value;
-  $('aspectQuickBtn').textContent = state.aspect;
-  setCanvasResolution(540);
-};
-
+// ... existing code ... -->
 function finishExport(cancelled) {
-  if (!activeExport) return;
+  if (!activeExport || activeExport.stopping) return;
+  activeExport.stopping = true;
   activeExport.cancelled = cancelled;
   stopPlayback();
-  if (activeExport.recorder && activeExport.recorder.state !== 'inactive') {
-    activeExport.recorder.stop();
+  if (!cancelled) {
+    state.cursor = state.duration;
+    paint();
+  }
+  const rec = activeExport.recorder;
+  if (rec && rec.state !== 'inactive') {
+    // Brief tail flush ensures the last GOP & audio frames are written so duration is never cut short
+    setTimeout(() => {
+      try { if (rec.state === 'recording' && rec.requestData) rec.requestData(); } catch {}
+      try { if (rec.state !== 'inactive') rec.stop(); } catch {}
+    }, cancelled ? 0 : 200);
   }
 }
 $('cancelExportBtn').onclick = () => finishExport(true);
-
-$('startExportBtn').onclick = async () => {
-  if (state.exporting || state.duration <= 0) return;
-  const fmt = $('expFormat').value;
-
-  // Transparent Animated GIF Export Path (frame-by-frame deterministic render)
-  if (fmt === 'gif') {
-    stopPlayback();
-    state.exporting = true;
-    $('startExportBtn').disabled = true;
-    $('cancelExportBtn').hidden = false;
-    $('exportProgressBox').hidden = false;
-    $('downloadLink').hidden = true;
-    $('exportStatusText').textContent = gifTransparent ? 'Renderizando GIF transparente…' : 'Renderizando GIF animado…';
-    $('exportPct').textContent = '0%';
-    $('exportBar').style.width = '0%';
-
-    activeExport = { cancelled: false, recorder: null };
-    const gifShort = Math.min(360, Number($('expRes').value) >= 1080 ? 360 : 280);
-    const gifFps = 12;
-    const delayCs = Math.round(100 / gifFps);
-    const totalFrames = Math.max(1, Math.min(240, Math.ceil(state.duration * gifFps)));
-
-    try {
-      setCanvasResolution(gifShort);
-      const frames = [];
-      for (let i = 0; i < totalFrames; i++) {
-        if (activeExport?.cancelled) break;
-        state.cursor = Math.min(state.duration - 0.001, i / gifFps);
-        synchronize(true);
-        const seeking = [...mediaMap.values()].map(e => e.media).filter(m => m && m.seeking);
-        if (seeking.length) {
-          await Promise.race([
-            Promise.all(seeking.map(m => new Promise(res => m.addEventListener('seeked', res, { once: true })))),
-            new Promise(res => setTimeout(res, 180))
-          ]);
-        }
-        paint(gifTransparent);
-        frames.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
-        const pct = Math.min(95, Math.floor(((i + 1) / totalFrames) * 95));
-        $('exportPct').textContent = pct + '%';
-        $('exportBar').style.width = pct + '%';
-        await new Promise(res => setTimeout(res, 0));
-      }
-
-      if (activeExport?.cancelled || !frames.length) {
-        $('exportStatusText').textContent = 'Exportación de GIF cancelada.';
-      } else {
-        $('exportStatusText').textContent = 'Empaquetando GIF89a…';
-        await new Promise(res => setTimeout(res, 16));
-        const blob = encodeTransparentGif(frames, canvas.width, canvas.height, delayCs);
-        if (lastDownloadUrl) URL.revokeObjectURL(lastDownloadUrl);
-        lastDownloadUrl = URL.createObjectURL(blob);
-        const dl = $('downloadLink');
-        dl.href = lastDownloadUrl;
-        dl.download = `shanedit-${gifTransparent ? 'transparente' : 'animado'}.gif`;
-        dl.textContent = `Descargar GIF (${(blob.size / 1048576).toFixed(2)} MB)`;
-        dl.hidden = false;
-        $('exportStatusText').textContent = '¡GIF animado listo!';
-        $('exportPct').textContent = '100%';
-        $('exportBar').style.width = '100%';
-        showToast('GIF animado listo para descargar');
-      }
-    } catch {
-      showToast('Error al generar el GIF. Intenta con un clip más corto.');
-    } finally {
-      activeExport = null;
-      state.exporting = false;
-      setCanvasResolution(540);
-      $('cancelExportBtn').hidden = true;
-      $('startExportBtn').disabled = false;
-      recalculate();
-    }
-    return;
-  }
-
-  if (typeof MediaRecorder !== 'function' || typeof canvas.captureStream !== 'function') {
-    showToast('Tu navegador no soporta grabación de video desde canvas.');
-    return;
-  }
-  const candidates = fmt === 'mp4'
-    ? ['video/mp4;codecs=avc1.420029,mp4a.40.2', 'video/mp4;codecs=avc1.4d002a,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4']
-    : ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
-  const supported = candidates.filter(m => MediaRecorder.isTypeSupported(m));
-  if (!supported.length) {
-    showToast(`Formato ${fmt.toUpperCase()} no soportado aquí. Prueba el otro formato.`);
-    return;
-  }
-
-  stopPlayback();
-  state.exporting = true;
-  $('startExportBtn').disabled = true;
-  $('cancelExportBtn').hidden = false;
-  $('exportProgressBox').hidden = false;
-  $('downloadLink').hidden = true;
-  $('exportStatusText').textContent = 'Renderizando con motor HDR10…';
-  $('exportPct').textContent = '0%';
-  $('exportBar').style.width = '0%';
-
+// ... existing code ... -->
   const shortSide = Number($('expRes').value);
   const fps = Number($('expFps').value);
   const q = $('expQuality').value;
+  // Balanced Android-safe bitrates so hardware encoders never choke or drop frames
   const bitrateMap = {
-    standard: shortSide >= 1440 ? 14e6 : (shortSide >= 1080 ? 10e6 : 7e6),
-    high: shortSide >= 1440 ? 22e6 : (shortSide >= 1080 ? 16e6 : 11e6),
-    ultra: shortSide >= 1440 ? 28e6 : (shortSide >= 1080 ? 24e6 : 16e6)
+    standard: shortSide >= 1440 ? 10e6 : (shortSide >= 1080 ? 6e6 : 4e6),
+    high: shortSide >= 1440 ? 14e6 : (shortSide >= 1080 ? 10e6 : 6.5e6),
+    ultra: shortSide >= 1440 ? 18e6 : (shortSide >= 1080 ? 14e6 : 9e6)
   };
-  const bitrate = bitrateMap[q] || 16e6;
+  const bitrate = bitrateMap[q] || 10e6;
 
-  let stream = null;
+  let videoStream = null;
+  let keepAliveOsc = null;
+  let keepAliveGain = null;
+  const stopKeepAlive = () => {
+    try { keepAliveOsc?.stop(); keepAliveOsc?.disconnect(); keepAliveGain?.disconnect(); } catch {}
+    keepAliveOsc = null; keepAliveGain = null;
+  };
   try {
     await ensureAudio();
+    // Silent audio clock keep-alive prevents Chrome/Android MP4 MediaRecorder from truncating duration
+    keepAliveOsc = audioCtx.createOscillator();
+    keepAliveGain = audioCtx.createGain();
+    keepAliveGain.gain.value = 0.00001;
+    keepAliveOsc.connect(keepAliveGain);
+    keepAliveGain.connect(audioDest);
+    keepAliveOsc.start();
+
     setCanvasResolution(shortSide);
-    stream = canvas.captureStream(fps);
-    for (const track of audioDest.stream.getAudioTracks()) stream.addTrack(track.clone());
+    videoStream = canvas.captureStream(fps);
+    // Combine live canvas video track + live WebAudio track (never clone audioDest track on Android)
+    const combinedStream = new MediaStream([
+      ...videoStream.getVideoTracks(),
+      ...audioDest.stream.getAudioTracks()
+    ]);
 
     let recorder = null;
     for (const mimeType of supported) {
       try {
-        recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: bitrate, audioBitsPerSecond: 192000 });
+        recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate, audioBitsPerSecond: 128000 });
         break;
       } catch { continue; }
     }
     if (!recorder) throw new Error('No se pudo iniciar MediaRecorder');
 
     const chunks = [];
-    activeExport = { recorder, cancelled: false, stream };
+    activeExport = { recorder, cancelled: false, stopping: false, videoStream };
     recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     recorder.onerror = () => { if (activeExport) activeExport.cancelled = true; };
     recorder.onstop = () => {
       const wasCancelled = activeExport?.cancelled;
-      stream?.getTracks().forEach(t => t.stop());
+      stopKeepAlive();
+      videoStream?.getTracks().forEach(t => t.stop());
       activeExport = null;
       state.exporting = false;
       setCanvasResolution(540);
@@ -3341,24 +1733,18 @@ $('startExportBtn').onclick = async () => {
       ]);
     }
     paint();
-    recorder.start(400);
+    recorder.start(1000);
     await startPlayback();
   } catch (err) {
-    stream?.getTracks().forEach(t => t.stop());
+    stopKeepAlive();
+    videoStream?.getTracks().forEach(t => t.stop());
     activeExport = null;
     state.exporting = false;
     setCanvasResolution(540);
     $('cancelExportBtn').hidden = true;
     $('startExportBtn').disabled = false;
     recalculate();
-    showToast('Error al exportar. Prueba 1080p o WebM.');
+    showToast('Error al exportar. Prueba 720p o WebM.');
   }
 };
-
-// Initialize
-setCanvasResolution(540);
-recalculate();
-renderDrawer();
-</script>
-</body>
-</html>
+// ... existing code ... -->
