@@ -1,6 +1,20 @@
 {
   "rewrites": [
-    { "source": "/edit-shan", "destination": "/shan-edit.html" },
-    { "source": "/edit-shan/", "destination": "/shan-edit.html" }
+    {
+      "source": "/edit-shan",
+      "destination": "/shan-edit.html"
+    },
+    {
+      "source": "/edit-shan/",
+      "destination": "/shan-edit.html"
+    },
+    {
+      "source": "/alpha-studio",
+      "destination": "/alpha-studio/index.html"
+    },
+    {
+      "source": "/alpha-studio/",
+      "destination": "/alpha-studio/index.html"
+    }
   ]
 }
