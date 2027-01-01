@@ -5,7 +5,7 @@ const MP4=(()=>{
  const z=n=>new Uint8Array(n), box=(t,...a)=>{let b=cat(...a);return cat(U32(b.length+8),str(t),b)}, full=(t,v,f,...a)=>box(t,U8(v),U24(f),...a);
  const matrix=cat(U32(65536),U32(0),U32(0),U32(0),U32(65536),U32(0),U32(0),U32(0),U32(0x40000000));
  const descriptor=(tag,data)=>{let a=[data.length&127],n=data.length>>>7;while(n){a.unshift((n&127)|128);n>>>=7}return cat(U8(tag,...a),data)};
- function avc(w,h,desc){return box('avc1',z(6),U16(1),z(16),U16(w),U16(h),U32(0x00480000),U32(0x00480000),U32(0),U16(1),z(32),U16(24),U16(0xffff),box('avcC',desc))}
+ function avc(w,h,desc,color){const colr=color?box('colr',str('nclx'),U16(color.primaries),U16(color.transfer),U16(color.matrix),U8(color.fullRange?128:0)):z(0);return box('avc1',z(6),U16(1),z(16),U16(w),U16(h),U32(0x00480000),U32(0x00480000),U32(0),U16(1),z(32),U16(24),U16(0xffff),box('avcC',desc),colr)}
  function aac(a){let d=descriptor(3,cat(U16(2),U8(0),descriptor(4,cat(U8(0x40,0x15),U24(0),U32(128000),U32(128000),descriptor(5,a.desc))),descriptor(6,U8(2))));return box('mp4a',z(6),U16(1),z(8),U16(a.channels),U16(16),z(4),U32(a.rate*65536),full('esds',0,0,d))}
  function track(t,id,offset,movieDur){const video=id===1, durations=t.durations||Array(t.count).fill(t.delta), dur=durations.reduce((x,y)=>x+y,0);
  const runs=[];for(const d of durations){const last=runs[runs.length-1];if(last&&last[1]===d)last[0]++;else runs.push([1,d])}
@@ -14,11 +14,11 @@ const MP4=(()=>{
  const hd=full('hdlr',0,0,U32(0),str(video?'vide':'soun'),z(12),str(video?'VideoHandler\0':'SoundHandler\0'));
  const media=video?full('vmhd',0,1,z(8)):full('smhd',0,0,z(4));
  const di=box('dinf',full('dref',0,0,U32(1),full('url ',0,1)));
- const list=[full('stsd',0,0,U32(1),video?avc(t.w,t.h,t.desc):aac(t)),full('stts',0,0,U32(runs.length),...runs.flatMap(([n,d])=>[U32(n),U32(d)])),full('stsc',0,0,U32(1),U32(1),U32(t.count),U32(1)),full('stsz',0,0,U32(0),U32(t.count),...t.samples.map(x=>U32(x.data.length))),full('stco',0,0,U32(1),U32(offset))];
+ const list=[full('stsd',0,0,U32(1),video?avc(t.w,t.h,t.desc,t.colr):aac(t)),full('stts',0,0,U32(runs.length),...runs.flatMap(([n,d])=>[U32(n),U32(d)])),full('stsc',0,0,U32(1),U32(1),U32(t.count),U32(1)),full('stsz',0,0,U32(0),U32(t.count),...t.samples.map(x=>U32(x.data.length))),full('stco',0,0,U32(1),U32(offset))];
  if(video) {const keys=t.samples.map((x,i)=>x.key?i+1:0).filter(Boolean);list.push(full('stss',0,0,U32(keys.length),...keys.map(U32)))}
  return box('trak',tk,box('mdia',md,hd,box('minf',media,di,box('stbl',...list))))}
  function mux(v,a){
-  v={...v,count:v.samples.length,scale:90000,delta:90000/v.fps};const duration=Math.round(v.count/v.fps*1000);
+  v={...v,count:v.samples.length,scale:120000,delta:Math.round(120000/v.fps),durations:v.samples.map((_,i)=>Math.round((i+1)*120000/v.fps)-Math.round(i*120000/v.fps))};const duration=Math.round(v.count/v.fps*1000);
   if(a){let left=Math.min(a.targetSamples||Math.round(v.count/v.fps*a.rate),Math.round(v.count/v.fps*a.rate)),samples=[],durations=[];
    for(const s of a.samples){if(left<=0)break;let d=Math.round((s.duration||1024e6/a.rate)*a.rate/1e6);if(d<=0||d>4096)d=1024;d=Math.min(d,left);samples.push(s);durations.push(d);left-=d}
    a=samples.length?{...a,samples,durations,count:samples.length,scale:a.rate,delta:1024}:null
