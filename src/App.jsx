@@ -237,6 +237,7 @@ export default function TikShak() {
 
         @media (max-width: 600px) {
           .hero-title { font-size: 36px !important; }
+          header .badge { display:none !important; }
           .input-row { flex-wrap: wrap; }
           .btn-main span { display: none; }
           .features-grid { grid-template-columns: 1fr !important; }
@@ -257,8 +258,13 @@ export default function TikShak() {
               Tik<span style={{ color:"#ff2d55" }}>Shak</span>
             </span>
           </div>
-          <div className="badge">
-            <IcStar/> 100% Gratis
+          <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+            <a href="/alpha-studio" style={{ display:"inline-flex", alignItems:"center", gap:6, background:"rgba(94,234,212,.1)", border:"1px solid rgba(94,234,212,.25)", borderRadius:999, padding:"7px 12px", fontSize:13, fontWeight:700, color:"#5eead4", textDecoration:"none", whiteSpace:"nowrap" }}>
+              Alpha Studio
+            </a>
+            <div className="badge" style={{ whiteSpace:"nowrap" }}>
+              <IcStar/> 100% Gratis
+            </div>
           </div>
         </div>
       </header>
